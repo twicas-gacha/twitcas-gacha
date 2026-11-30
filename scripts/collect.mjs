@@ -119,13 +119,18 @@ async function main() {
   const isExcluded = (id, sid) =>
     excluded.has(String(id).toLowerCase()) || excluded.has(String(sid || "").toLowerCase());
 
-  // 収録済み（条件を満たして情報を取得済み）の配信者
-  const byId = new Map(data.streamers.filter((s) => s.upd).map((s) => [s.id, s]));
+  // 条件外だった人: { IDのハッシュ: 確認日 }
+  const checked = await readJson(CHECKED_FILE, {});
+  // 収録済み（条件を満たして情報を取得済み）の配信者。条件を変えたときに満たさなくなった人はここで外す
+  const byId = new Map();
+  for (const s of data.streamers) {
+    if (!s.upd) continue;
+    if (s.sc >= MIN_SUPPORTERS) byId.set(s.id, s);
+    else checked[idHash(s.id)] = now.slice(0, 10);
+  }
   // まだ調べていない候補: { id: カテゴリID or "" }。旧形式で streamers.json に残っていた未取得の人も候補に戻す
   const pending = new Map(Object.entries(await readJson(PENDING_FILE, {})));
   for (const s of data.streamers) if (!s.upd && !pending.has(s.id)) pending.set(s.id, s.cat || "");
-  // 条件外だった人: { IDのハッシュ: 確認日 }
-  const checked = await readJson(CHECKED_FILE, {});
   const recheckBefore = Date.now() - RECHECK_AFTER_DAYS * DAY;
   const recentlyRejected = (id) => {
     const t = checked[idHash(id)];
