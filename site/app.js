@@ -1,0 +1,589 @@
+(() => {
+  "use strict";
+  const CFG = window.GACHA_CONFIG || {};
+  const $ = (s, el = document) => el.querySelector(s);
+  const h = (tag, attrs = {}, ...kids) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? "" : v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
+    return el;
+  };
+  const fmt = (n) => Number(n || 0).toLocaleString("ja-JP");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const pick = (a) => a[Math.floor(Math.random() * a.length)];
+
+  // レア度。top は「サポーター数の上位何割までをこのレア度にするか」の累計
+  const R = [
+    { k: "LR", rate: 0.005, top: 0.01, pt: 100 },
+    { k: "UR", rate: 0.015, top: 0.04, pt: 40 },
+    { k: "SSR", rate: 0.06, top: 0.12, pt: 15 },
+    { k: "SR", rate: 0.12, top: 0.3, pt: 5 },
+    { k: "R", rate: 0.3, top: 0.6, pt: 2 },
+    { k: "N", rate: 0.5, top: 1, pt: 1 },
+  ];
+  const SR_INDEX = 3;
+  const COST10 = 150;
+  const UNLOCK_COST = 100;
+  const DUP_BONUS = 3;
+  const DAILY_BONUS = 30;
+
+  let ALL = [];
+  const BYID = new Map();
+  let PACKS = [];
+  let currentPack = "all";
+  let isDemo = false;
+  let state;
+  let KEY = "tcgacha_v1";
+
+  // ---------- 保存 ----------
+  const defaults = () => ({ owned: {}, got: {}, fav: {}, points: 0, draws: 0, tens: 0, unlocked: [], achv: [], daily: "", skip: false });
+  function load() {
+    try {
+      return Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || "{}"));
+    } catch {
+      return defaults();
+    }
+  }
+  function save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(state));
+    } catch {}
+    $("#points").textContent = fmt(state.points);
+  }
+
+  // ---------- アイコン ----------
+  function hash(str) {
+    let x = 0;
+    for (const c of String(str)) x = (x * 31 + c.codePointAt(0)) >>> 0;
+    return x;
+  }
+  function avatar(s) {
+    const hue = hash(s.id) % 360;
+    const ch = [...(s.n || "?")][0];
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},75%,62%)"/><stop offset="1" stop-color="hsl(${(hue + 50) % 360},70%,42%)"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/><text x="50" y="66" font-size="46" text-anchor="middle" fill="#fff" font-family="Dela Gothic One, sans-serif">${ch.replace(/[<&>]/g, "")}</text></svg>`;
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+  function img(s, cls) {
+    const el = h("img", { class: cls, alt: "", loading: "lazy", referrerpolicy: "no-referrer", src: s.img || avatar(s) });
+    el.addEventListener("error", () => { el.src = avatar(s); }, { once: true });
+    return el;
+  }
+
+  // ---------- データ準備 ----------
+  async function loadData() {
+    let data = null;
+    try {
+      const res = await fetch("data/streamers.json", { cache: "no-cache" });
+      if (res.ok) data = await res.json();
+    } catch {}
+    let list = (data?.streamers || []).filter((s) => s.upd && s.n);
+    if (!list.length && CFG.demoWhenEmpty !== false && window.makeDemoData) {
+      data = window.makeDemoData();
+      list = data.streamers;
+      isDemo = true;
+      KEY += "_demo";
+    }
+    const cats = data?.categories || {};
+    list.sort((a, b) => b.sc - a.sc);
+    const n = list.length;
+    let ri = 0;
+    list.forEach((s, i) => {
+      // 上位から順にレア度を割り当てる（人数が少なくても各レア度に最低1人は入るように）
+      while (ri < R.length - 1 && i >= Math.max(Math.round(R[ri].top * n), ri + 1)) ri++;
+      s.ri = ri;
+      s.no = i + 1;
+      const c = cats[s.cat];
+      s.main = c?.m || "other";
+      s.mainName = c?.mn || "その他";
+      s.subName = c?.sn || "";
+      BYID.set(s.id, s);
+    });
+    ALL = list;
+    const groups = new Map();
+    for (const s of list) {
+      if (!groups.has(s.main)) groups.set(s.main, { id: s.main, name: s.mainName, members: [] });
+      groups.get(s.main).members.push(s);
+    }
+    const genre = [...groups.values()]
+      .filter((g) => g.id !== "other" && g.members.length >= 10)
+      .sort((a, b) => b.members.length - a.members.length)
+      .slice(0, 6);
+    PACKS = [{ id: "all", name: "全ジャンル", members: list }, ...genre];
+    for (const p of PACKS) {
+      p.tiers = R.map(() => []);
+      for (const s of p.members) p.tiers[s.ri].push(s);
+    }
+    return data;
+  }
+
+  // ---------- ガチャ ----------
+  function rollRarity() {
+    let r = Math.random();
+    for (let i = 0; i < R.length; i++) {
+      if (r < R[i].rate) return i;
+      r -= R[i].rate;
+    }
+    return R.length - 1;
+  }
+  function drawFrom(pack, minRarity) {
+    let ri = rollRarity();
+    if (minRarity != null && ri > minRarity) ri = minRarity;
+    for (let d = 0; d < R.length; d++) {
+      for (const j of [ri + d, ri - d]) if (j >= 0 && j < R.length && pack.tiers[j].length) return pick(pack.tiers[j]);
+    }
+    return null;
+  }
+  function record(s) {
+    const isNew = !state.owned[s.id];
+    state.owned[s.id] = (state.owned[s.id] || 0) + 1;
+    if (isNew) state.got[s.id] = Date.now();
+    const pt = R[s.ri].pt + (isNew ? 0 : DUP_BONUS);
+    state.points += pt;
+    state.draws++;
+    return { s, isNew, pt };
+  }
+  const packById = (id) => PACKS.find((p) => p.id === id) || PACKS[0];
+  const isUnlocked = (id) => id === "all" || state.unlocked.includes(id);
+
+  // ---------- 実績 ----------
+  const ownedCount = () => Object.keys(state.owned).filter((id) => BYID.has(id)).length;
+  const hasRarity = (i) => Object.keys(state.owned).some((id) => BYID.get(id)?.ri <= i);
+  const ACHV = [
+    { id: "d1", name: "はじめての1枚", desc: "ガチャを1回引く", pt: 10, ok: () => state.draws >= 1 },
+    { id: "d10", name: "初見さん卒業", desc: "ガチャを10回引く", pt: 20, ok: () => state.draws >= 10 },
+    { id: "d100", name: "常連リスナー", desc: "ガチャを100回引く", pt: 100, ok: () => state.draws >= 100 },
+    { id: "d1000", name: "枠に住んでいる", desc: "ガチャを1000回引く", pt: 500, ok: () => state.draws >= 1000 },
+    { id: "ten", name: "10連デビュー", desc: "10連を引く", pt: 30, ok: () => state.tens >= 1 },
+    { id: "c10", name: "顔なじみ", desc: "図鑑に10人そろえる", pt: 30, ok: () => ownedCount() >= 10 },
+    { id: "c100", name: "配信者に詳しい人", desc: "図鑑に100人そろえる", pt: 150, ok: () => ownedCount() >= 100 },
+    { id: "c500", name: "ツイキャス博士", desc: "図鑑に500人そろえる", pt: 500, ok: () => ownedCount() >= 500 },
+    { id: "ssr", name: "大物を引いた", desc: "SSR以上を引く", pt: 30, ok: () => hasRarity(2) },
+    { id: "ur", name: "神引き", desc: "UR以上を引く", pt: 80, ok: () => hasRarity(1) },
+    { id: "lr", name: "伝説を引いた", desc: "LRを引く", pt: 200, ok: () => hasRarity(0) },
+    { id: "dup3", name: "推しが重なる", desc: "同じ配信者を3回引く", pt: 30, ok: () => Object.values(state.owned).some((c) => c >= 3) },
+    { id: "fav", name: "推し登録", desc: "お気に入りを1人登録する", pt: 10, ok: () => Object.keys(state.fav).length >= 1 },
+    { id: "unlock", name: "ジャンル開拓", desc: "ジャンル別パックを1つ解放する", pt: 20, ok: () => state.unlocked.length >= 1 },
+    { id: "unlockall", name: "全ジャンル制覇", desc: "ジャンル別パックをすべて解放する", pt: 100, ok: () => PACKS.length > 1 && PACKS.slice(1).every((p) => state.unlocked.includes(p.id)) },
+  ];
+  function checkAchv() {
+    for (const a of ACHV) {
+      if (!state.achv.includes(a.id) && a.ok()) {
+        state.achv.push(a.id);
+        state.points += a.pt;
+        toast(`実績「${a.name}」達成　+${a.pt}pt`);
+      }
+    }
+    save();
+  }
+
+  // ---------- トースト ----------
+  const toastQueue = [];
+  let toasting = false;
+  function toast(msg) {
+    toastQueue.push(msg);
+    if (toasting) return;
+    toasting = true;
+    (async () => {
+      const el = $("#toast");
+      while (toastQueue.length) {
+        el.textContent = toastQueue.shift();
+        el.classList.add("show");
+        await sleep(2200);
+        el.classList.remove("show");
+        await sleep(250);
+      }
+      toasting = false;
+    })();
+  }
+
+  // ---------- カード ----------
+  function card(s, { isNew = false, big = true } = {}) {
+    const r = R[s.ri].k;
+    const genre = s.subName && s.subName !== s.mainName ? `${s.mainName}・${s.subName}` : s.mainName;
+    return h("article", { class: `card r-${r}${big ? "" : " mini"}` },
+      h("div", { class: "c-head" }, h("span", { class: "c-name" }, s.n), h("span", { class: "c-rar" }, r)),
+      h("div", { class: "c-img" }, img(s), isNew ? h("span", { class: "c-new" }, "NEW") : null),
+      big ? h("div", { class: "c-meta" }, h("span", {}, genre), h("span", {}, "@" + s.sid)) : null,
+      big ? h("p", { class: "c-bio" }, s.p || "自己紹介はまだない") : null,
+      big
+        ? h("div", { class: "c-stat" }, h("span", {}, "サポーター"), h("b", {}, fmt(s.sc)), h("span", {}, "人"))
+        : h("div", { class: "c-mini-stat" }, fmt(s.sc) + "人"),
+      big ? h("div", { class: "c-foot" }, h("span", {}, "Lv." + (s.lv ?? 0)), h("span", {}, `No.${fmt(s.no)} / ${fmt(ALL.length)}`)) : null
+    );
+  }
+  function cardActions(s) {
+    const favBtn = h("button", { class: "icon-btn" + (state.fav[s.id] ? " on" : ""), "aria-pressed": String(!!state.fav[s.id]), "aria-label": "お気に入り" }, "♥");
+    favBtn.addEventListener("click", () => {
+      if (state.fav[s.id]) delete state.fav[s.id];
+      else state.fav[s.id] = 1;
+      favBtn.classList.toggle("on", !!state.fav[s.id]);
+      favBtn.setAttribute("aria-pressed", String(!!state.fav[s.id]));
+      checkAchv();
+    });
+    const shareText = `ツイキャス配信者ガチャで【${R[s.ri].k}】${s.n}さんを引いた！ #配信者ガチャ`;
+    const shareUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(location.origin + location.pathname)}`;
+    return h("div", { class: "card-actions" },
+      s.demo
+        ? h("span", { class: "btn ghost disabled", title: "デモの配信者は架空です" }, "配信ページを見る")
+        : h("a", { class: "btn ghost", href: `https://twitcasting.tv/${encodeURIComponent(s.sid)}`, target: "_blank", rel: "noopener" }, "配信ページを見る"),
+      favBtn,
+      h("a", { class: "icon-btn", href: shareUrl, target: "_blank", rel: "noopener", "aria-label": "Xでシェア" }, "𝕏")
+    );
+  }
+
+  // ---------- 演出オーバーレイ ----------
+  const ov = $("#overlay");
+  const ovStage = $("#ov-stage");
+  const ovActions = $("#ov-actions");
+  let skipRequested = false;
+  ovStage.addEventListener("click", () => { skipRequested = true; });
+  const wait = async (ms) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (skipRequested) return;
+      await sleep(30);
+    }
+  };
+  function openOverlay() {
+    ov.hidden = false;
+    document.body.classList.add("locked");
+    ovStage.replaceChildren();
+    ovActions.replaceChildren();
+    skipRequested = false;
+  }
+  function closeOverlay() {
+    ov.hidden = true;
+    document.body.classList.remove("locked");
+    ovStage.replaceChildren();
+    ovActions.replaceChildren();
+    renderGacha();
+    $("#draw1").focus();
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if ($(".detail")) $(".detail").remove();
+      else if (!ov.hidden && ovActions.childElementCount) closeOverlay();
+    }
+  });
+
+  function packEl(pack, glow) {
+    return h("div", { class: "pack big" + (glow ? " glow-" + glow : "") },
+      h("span", { class: "pack-crimp" }),
+      h("span", { class: "pack-onair" }, "ON AIR"),
+      h("span", { class: "pack-title" }, pack.name),
+      h("span", { class: "pack-sub" }, "配信者カード"),
+      h("span", { class: "pack-crimp bottom" })
+    );
+  }
+  const glowFor = (ri) => (ri <= 0 ? "LR" : ri <= 1 ? "UR" : ri <= 2 ? "SSR" : null);
+
+  async function playOpening(pack, bestRi) {
+    const p = packEl(pack, glowFor(bestRi));
+    ovStage.append(p);
+    await wait(250);
+    p.classList.add("shake");
+    await wait(1000);
+    p.classList.add("tear");
+    await wait(450);
+    const flash = h("div", { class: "flash" + (glowFor(bestRi) ? " f-" + glowFor(bestRi) : "") });
+    ovStage.append(flash);
+    await wait(350);
+    p.remove();
+  }
+
+  async function drawSingle() {
+    const pack = packById(currentPack);
+    if (!pack.members.length) return;
+    const res = record(drawFrom(pack));
+    save();
+    openOverlay();
+    if (!state.skip) await playOpening(pack, res.s.ri);
+    ovStage.replaceChildren();
+    const wrap = h("div", { class: "reveal" + (state.skip || skipRequested ? " instant" : "") },
+      h("div", { class: "flipper" },
+        h("div", { class: "back r-" + R[res.s.ri].k }, h("span", {}, "配信者ガチャ")),
+        h("div", { class: "front" }, card(res.s, { isNew: res.isNew }))
+      )
+    );
+    ovStage.append(wrap);
+    requestAnimationFrame(() => requestAnimationFrame(() => wrap.classList.add("go")));
+    ovStage.append(h("p", { class: "earned" }, `+${res.pt}pt` + (res.isNew ? "　図鑑に追加" : `　${state.owned[res.s.id]}回目`)));
+    ovStage.append(cardActions(res.s));
+    ovActions.append(
+      h("button", { class: "btn primary", onclick: () => drawSingle() }, "もう1回"),
+      h("button", { class: "btn", onclick: closeOverlay }, "閉じる")
+    );
+    ovActions.firstChild.focus();
+    checkAchv();
+  }
+
+  async function drawTen() {
+    const pack = packById(currentPack);
+    if (state.points < COST10) {
+      toast(`10連には${COST10}ptが必要（いま${state.points}pt）。1回引くとポイントがたまる`);
+      return;
+    }
+    state.points -= COST10;
+    state.tens++;
+    const results = [];
+    for (let i = 0; i < 10; i++) {
+      // 10連は最後の1枚でSR以上を保証する
+      const needSR = i === 9 && results.every((r) => r.s.ri > SR_INDEX);
+      results.push(record(drawFrom(pack, needSR ? SR_INDEX : null)));
+    }
+    save();
+    openOverlay();
+    const best = Math.min(...results.map((r) => r.s.ri));
+    if (!state.skip) await playOpening(pack, best);
+    ovStage.replaceChildren();
+    const grid = h("div", { class: "ten" });
+    const slots = results.map((res) => {
+      const slot = h("button", { class: "slot", "aria-label": `${R[res.s.ri].k} ${res.s.n}` },
+        h("div", { class: "flipper" },
+          h("div", { class: "back r-" + R[res.s.ri].k }, h("span", {}, "配信者ガチャ")),
+          h("div", { class: "front" }, card(res.s, { isNew: res.isNew, big: false }))
+        )
+      );
+      slot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!slot.classList.contains("go")) slot.classList.add("go");
+        else showDetail(res.s, res.isNew);
+      });
+      grid.append(slot);
+      return slot;
+    });
+    ovStage.append(grid);
+    const total = results.reduce((a, r) => a + r.pt, 0);
+    const newCount = results.filter((r) => r.isNew).length;
+    for (const slot of slots) {
+      if (state.skip || skipRequested) break;
+      await wait(260);
+      slot.classList.add("go");
+    }
+    slots.forEach((s) => s.classList.add("go"));
+    ovStage.append(h("p", { class: "earned" }, `+${total}pt　新しく図鑑に入った配信者 ${newCount}人　カードを押すと詳しく見られる`));
+    ovActions.append(
+      h("button", { class: "btn primary", onclick: () => drawTen() }, `もう10連（${COST10}pt）`),
+      h("button", { class: "btn", onclick: closeOverlay }, "閉じる")
+    );
+    ovActions.lastChild.focus();
+    checkAchv();
+  }
+
+  function showDetail(s, isNew) {
+    const box = h("div", { class: "detail", role: "dialog", "aria-modal": "true", "aria-label": s.n });
+    box.addEventListener("click", (e) => { if (e.target === box) box.remove(); });
+    box.append(
+      h("div", { class: "detail-inner" },
+        card(s, { isNew }),
+        h("p", { class: "earned" }, `引いた回数 ${state.owned[s.id] || 0}回`),
+        cardActions(s),
+        h("button", { class: "btn", onclick: () => box.remove() }, "閉じる")
+      )
+    );
+    document.body.append(box);
+    box.querySelector(".btn:last-child").focus();
+  }
+
+  // ---------- ガチャ画面 ----------
+  function renderGacha() {
+    const pack = packById(currentPack);
+    const list = $("#pack-list");
+    list.replaceChildren(
+      ...PACKS.map((p) => {
+        const locked = !isUnlocked(p.id);
+        return h("button", { class: "chip" + (p.id === currentPack ? " on" : ""), role: "tab", "aria-selected": String(p.id === currentPack), onclick: () => { currentPack = p.id; renderGacha(); } },
+          h("span", {}, p.name),
+          h("small", {}, locked ? `🔒${UNLOCK_COST}pt` : `${fmt(p.members.length)}人`)
+        );
+      })
+    );
+    $("#pack-title").textContent = pack.name;
+    $("#pack-name").textContent = pack.name;
+    $("#pack-own").textContent = fmt(pack.members.filter((s) => state.owned[s.id]).length);
+    $("#pack-total").textContent = fmt(pack.members.length);
+    $("#rates").textContent = "排出率　" + R.map((r) => `${r.k} ${(r.rate * 100).toFixed(1)}%`).join("　");
+    const locked = !isUnlocked(pack.id);
+    const d1 = $("#draw1");
+    const d10 = $("#draw10");
+    if (locked) {
+      d1.textContent = `${UNLOCK_COST}ptで解放する`;
+      d10.hidden = true;
+      $("#hint").textContent = state.points >= UNLOCK_COST ? "解放すると、このジャンルの配信者だけが出るパックをずっと引ける" : `あと${UNLOCK_COST - state.points}ptで解放できる。全ジャンルで引いてポイントをためよう`;
+    } else {
+      d1.textContent = "1回引く";
+      d10.hidden = false;
+      d10.disabled = state.points < COST10;
+      $("#hint").textContent = state.points < COST10 ? `10連まであと${COST10 - state.points}pt。1回引くたびにレア度に応じてポイントがもらえる` : "";
+    }
+    // 背景の伏せカード
+    const wall = $("#wall");
+    if (!wall.childElementCount || wall.dataset.pack !== pack.id) {
+      wall.dataset.pack = pack.id;
+      const pool = pack.members.length ? pack.members : ALL;
+      wall.replaceChildren(...Array.from({ length: 18 }, () => h("div", { class: "w-card" }, img(pick(pool)))));
+    }
+  }
+
+  function onDraw1() {
+    const pack = packById(currentPack);
+    if (!isUnlocked(pack.id)) {
+      if (state.points < UNLOCK_COST) return toast(`解放には${UNLOCK_COST}ptが必要（いま${state.points}pt）`);
+      state.points -= UNLOCK_COST;
+      state.unlocked.push(pack.id);
+      toast(`${pack.name}パックを解放した`);
+      checkAchv();
+      renderGacha();
+      return;
+    }
+    drawSingle();
+  }
+
+  // ---------- 図鑑 ----------
+  function renderZukan() {
+    const owned = ALL.filter((s) => state.owned[s.id]);
+    $("#zukan-summary").replaceChildren(
+      h("p", { class: "z-total" }, h("b", {}, fmt(owned.length)), ` / ${fmt(ALL.length)}人`),
+      h("div", { class: "z-bars" },
+        R.map((r, i) => {
+          const total = ALL.filter((s) => s.ri === i).length;
+          const have = owned.filter((s) => s.ri === i).length;
+          return h("div", { class: `z-bar r-${r.k}` },
+            h("span", { class: "z-k" }, r.k),
+            h("span", { class: "z-track" }, h("span", { class: "z-fill", style: `width:${total ? (have / total) * 100 : 0}%` })),
+            h("span", { class: "z-n" }, `${fmt(have)} / ${fmt(total)}`)
+          );
+        })
+      )
+    );
+    const fr = $("#f-rarity").value;
+    const fc = $("#f-cat").value;
+    const sort = $("#f-sort").value;
+    const favOnly = $("#f-fav").checked;
+    let list = owned.filter((s) => (fr === "" || s.ri === Number(fr)) && (fc === "" || s.main === fc) && (!favOnly || state.fav[s.id]));
+    if (sort === "new") list.sort((a, b) => (state.got[b.id] || 0) - (state.got[a.id] || 0));
+    else if (sort === "rank") list.sort((a, b) => a.no - b.no);
+    else list.sort((a, b) => state.owned[b.id] - state.owned[a.id]);
+    const grid = $("#zukan-grid");
+    const shown = list.slice(0, 300);
+    grid.replaceChildren(
+      ...shown.map((s) => {
+        const b = h("button", { class: "slot go", "aria-label": `${R[s.ri].k} ${s.n}`, onclick: () => showDetail(s) },
+          card(s, { big: false }),
+          state.owned[s.id] > 1 ? h("span", { class: "count" }, "×" + state.owned[s.id]) : null
+        );
+        return b;
+      }),
+      list.length > shown.length ? h("p", { class: "more" }, `ほか${fmt(list.length - shown.length)}人。絞り込むと表示できる`) : ""
+    );
+    $("#zukan-empty").hidden = owned.length > 0;
+    $("#zukan-empty").textContent = owned.length ? "" : "まだカードがない。ガチャを引くとここに並ぶ。";
+    if (owned.length && !list.length) grid.append(h("p", { class: "more" }, "この条件のカードはまだない"));
+  }
+  function setupFilters() {
+    const fr = $("#f-rarity");
+    R.forEach((r, i) => fr.append(h("option", { value: i }, r.k)));
+    const fc = $("#f-cat");
+    PACKS.slice(1).forEach((p) => fc.append(h("option", { value: p.id }, p.name)));
+    for (const id of ["#f-rarity", "#f-cat", "#f-sort", "#f-fav"]) $(id).addEventListener("change", renderZukan);
+  }
+
+  // ---------- 実績 ----------
+  function renderAchv() {
+    $("#achv-list").replaceChildren(
+      ...ACHV.map((a) => {
+        const done = state.achv.includes(a.id);
+        return h("li", { class: done ? "done" : "" },
+          h("span", { class: "a-mark", "aria-hidden": "true" }, done ? "★" : "☆"),
+          h("span", { class: "a-body" }, h("b", {}, a.name), h("span", {}, a.desc)),
+          h("span", { class: "a-pt" }, (done ? "獲得 " : "") + `${a.pt}pt`)
+        );
+      })
+    );
+  }
+
+  // ---------- このサイト ----------
+  function optoutUrl() {
+    if (CFG.optoutUrl) return CFG.optoutUrl;
+    let repo = CFG.repo;
+    if (!repo && location.hostname.endsWith(".github.io")) {
+      const owner = location.hostname.split(".")[0];
+      const name = location.pathname.split("/").filter(Boolean)[0] || `${owner}.github.io`;
+      repo = `${owner}/${name}`;
+    }
+    return repo ? `https://github.com/${repo}/issues/new?template=optout.yml` : "";
+  }
+  function renderAbout(data) {
+    const link = $("#optout-link");
+    const url = optoutUrl();
+    if (url) link.href = url;
+    else link.replaceWith(h("span", {}, "申請先はまだ準備中です。"));
+    $("#data-updated").textContent = isDemo
+      ? "いまはデータ収集前のため、架空の配信者でデモ表示しています。"
+      : `収録 ${fmt(ALL.length)}人　データ更新 ${data?.updated ? new Date(data.updated).toLocaleString("ja-JP") : "不明"}`;
+    const reset = $("#reset");
+    let armed = false;
+    reset.addEventListener("click", () => {
+      if (!armed) {
+        armed = true;
+        reset.textContent = "もう一度押すと消える";
+        setTimeout(() => { armed = false; reset.textContent = "記録をすべて消す"; }, 4000);
+        return;
+      }
+      state = defaults();
+      save();
+      armed = false;
+      reset.textContent = "記録をすべて消す";
+      toast("記録を消した");
+    });
+  }
+
+  // ---------- 画面切り替え ----------
+  function route() {
+    const tab = (location.hash || "#gacha").slice(1);
+    const views = ["gacha", "zukan", "achv", "about"];
+    const cur = views.includes(tab) ? tab : "gacha";
+    for (const v of views) $("#view-" + v).hidden = v !== cur;
+    document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === cur));
+    if (cur === "gacha") renderGacha();
+    if (cur === "zukan") renderZukan();
+    if (cur === "achv") renderAchv();
+    window.scrollTo(0, 0);
+  }
+
+  async function init() {
+    const data = await loadData();
+    state = load();
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches && !localStorage.getItem(KEY)) state.skip = true;
+    $("#demo-banner").hidden = !isDemo;
+    const today = new Date().toLocaleDateString("ja-JP");
+    if (state.daily !== today) {
+      const first = !state.daily;
+      state.daily = today;
+      if (!first) {
+        state.points += DAILY_BONUS;
+        setTimeout(() => toast(`今日のログインボーナス　+${DAILY_BONUS}pt`), 600);
+      }
+    }
+    save();
+    $("#fx-skip").checked = state.skip;
+    $("#fx-skip").addEventListener("change", (e) => { state.skip = e.target.checked; save(); });
+    $("#draw1").addEventListener("click", onDraw1);
+    $("#draw10").addEventListener("click", drawTen);
+    $("#pack").addEventListener("click", onDraw1);
+    setupFilters();
+    renderAbout(data);
+    window.addEventListener("hashchange", route);
+    route();
+    if (!ALL.length) {
+      $("#draw1").disabled = true;
+      $("#hint").textContent = "配信者データを集めているところ。しばらくしてから開き直してほしい";
+    }
+  }
+  init();
+})();

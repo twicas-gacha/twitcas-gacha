@@ -1,0 +1,21 @@
+name: 掲載停止の申請
+description: 配信者ガチャから自分を外してほしい配信者の方はこちら
+title: "掲載停止: "
+labels: ["掲載停止"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        申請を受け付けたら、次回のデータ更新で図鑑とガチャから外します。外したあと再び収録されることはありません。
+  - type: input
+    id: screen_id
+    attributes:
+      label: ツイキャスのユーザーID
+      description: 配信ページURL（https://twitcasting.tv/○○○）の ○○○ の部分
+      placeholder: 例) twitcasting_jp
+    validations:
+      required: true
+  - type: textarea
+    id: note
+    attributes:
+      label: 補足（任意）
