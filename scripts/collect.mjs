@@ -37,7 +37,10 @@ const SUPPORTING_INTERVAL_MS = Number(process.env.SUPPORTING_INTERVAL_MS ?? 2100
 const REFRESH_AFTER_DAYS = Number(process.env.REFRESH_AFTER_DAYS || 7); // 収録済みの人の情報を更新する間隔
 const RECRAWL_AFTER_DAYS = Number(process.env.RECRAWL_AFTER_DAYS || 30); // サポート一覧をたどり直す間隔
 const RECHECK_AFTER_DAYS = Number(process.env.RECHECK_AFTER_DAYS || 30); // 条件外だった人を調べ直す間隔
+const MAX_MINUTES = Number(process.env.MAX_MINUTES || 0); // 1回の実行の最大時間（分）。0なら時間では止めない
+const PENDING_TARGET = Number(process.env.PENDING_TARGET || 1500); // 未調査の候補がこれ以上あれば、新しい候補探しを休んで調査に回す
 const PROFILE_MAX = 100; // 紹介文は長すぎるとデータが重くなるので切り詰める
+const STARTED_AT = Date.now();
 
 if (!CLIENT_ID || !CLIENT_SECRET) {
   console.error("TWITCAS_CLIENT_ID と TWITCAS_CLIENT_SECRET を環境変数で指定してください");
@@ -54,6 +57,7 @@ class BudgetExceeded extends Error {}
 
 async function api(pathname, params = {}, interval = INTERVAL_MS) {
   if (requestCount >= MAX_REQUESTS) throw new BudgetExceeded();
+  if (MAX_MINUTES && Date.now() - STARTED_AT > MAX_MINUTES * 60000) throw new BudgetExceeded();
   const url = new URL(pathname, API_BASE);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -187,9 +191,12 @@ async function main() {
       .filter((s) => !s.cr || Date.parse(s.cr) < recrawlBefore)
       .sort((a, b) => (a.cr ? 1 : 0) - (b.cr ? 1 : 0) || b.sc - a.sc);
     let supportingRequests = 0;
+    // 未調査の候補が十分たまっているときは、たどるのを休んで調査を優先する
+    const crawlLimit = pending.size >= PENDING_TARGET ? 0 : MAX_SUPPORTING_REQUESTS;
     crawl: for (const s of crawlQueue) {
+      if (supportingRequests >= crawlLimit) break;
       for (let page = 0; page < SUPPORTING_PAGES; page++) {
-        if (supportingRequests >= MAX_SUPPORTING_REQUESTS) break crawl;
+        if (supportingRequests >= crawlLimit) break crawl;
         supportingRequests++;
         const res = await api(`/users/${encodeURIComponent(s.id)}/supporting`, { offset: page * 20, limit: 20 }, SUPPORTING_INTERVAL_MS);
         const list = res?.supporting || [];
