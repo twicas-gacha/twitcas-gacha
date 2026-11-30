@@ -12,6 +12,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  actions: write # 次の収集を自分で起動するため
 
 concurrency:
   group: collect-and-deploy
@@ -43,6 +44,12 @@ jobs:
           git diff --cached --quiet || git commit -m "配信者データを更新"
           git pull --rebase origin main
           git push
+      # 定期実行（schedule）が動かないことがあるため、成功したら次の収集をすぐ起動して途切れないようにする。
+      # 止めたいときは Actions 画面でこのワークフローを「Disable workflow」にする
+      - name: 次の収集を起動
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run collect-and-deploy.yml --ref main
 
   deploy:
     needs: collect
