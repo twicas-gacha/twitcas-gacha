@@ -97,7 +97,9 @@
       const res = await fetch("data/streamers.json", { cache: "no-cache" });
       if (res.ok) data = await res.json();
     } catch {}
-    let list = (data?.streamers || []).filter((s) => s.upd && s.n);
+    const minSup = Number(data?.min ?? CFG.minSupporters ?? 0);
+    let list = (data?.streamers || []).filter((s) => s.upd && s.n && s.sc >= minSup);
+    if (data?.min != null) document.querySelectorAll(".min-sup").forEach((el) => { el.textContent = data.min; });
     if (!list.length && CFG.demoWhenEmpty !== false && window.makeDemoData) {
       data = window.makeDemoData();
       list = data.streamers;

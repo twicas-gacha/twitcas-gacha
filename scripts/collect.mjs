@@ -1,28 +1,42 @@
 // ツイキャス配信者を収集して site/data/streamers.json に貯めるスクリプト
 // 使い方: TWITCAS_CLIENT_ID=xxx TWITCAS_CLIENT_SECRET=yyy node scripts/collect.mjs
 //
+// 収録する条件: サポーター数が MIN_SUPPORTERS（既定50）人以上で、配信したことがある人
+//
 // 1回の実行でやること
 //   1. 配信中カテゴリ一覧を取得（カテゴリ名の対応表を更新）
-//   2. おすすめ・新着・各カテゴリの配信中ライブを検索して、新しい配信者を見つける
-//   3. 新しい配信者と、情報が古い既存配信者のサポーター数などを更新する
-//   4. 掲載停止リスト（site/data/excluded.json）に載っている配信者を除外して保存
+//   2. おすすめ・新着・各カテゴリの配信中ライブを検索して、候補を見つける
+//   3. 収録済みの配信者が「サポートしている人」をたどって、配信中でない候補も見つける
+//   4. 候補のサポーター数などを調べ、条件を満たす人だけ収録する。収録済みの人も定期的に更新する
+//   5. 掲載停止リスト（site/data/excluded.json）に載っている配信者を除外して保存
 //
-// レート制限（60秒に60回）を守るため、リクエストの間に待ち時間を入れている。
+// 条件を満たさなかった人（配信しないリスナーなど）の情報は公開データに残さない。
+// 同じ人を何度も調べないよう、IDを短いハッシュにしたものだけを data/checked.json に記録する。
 
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_FILE = path.join(ROOT, "site/data/streamers.json");
 const EXCLUDE_FILE = path.join(ROOT, "site/data/excluded.json");
+const PENDING_FILE = path.join(ROOT, "data/pending.json"); // まだ調べていない候補のID
+const CHECKED_FILE = path.join(ROOT, "data/checked.json"); // 条件外だった人（IDのハッシュと確認日）
 
 const API_BASE = process.env.TWITCAS_API_BASE || "https://apiv2.twitcasting.tv";
 const CLIENT_ID = process.env.TWITCAS_CLIENT_ID;
 const CLIENT_SECRET = process.env.TWITCAS_CLIENT_SECRET;
-const MAX_REQUESTS = Number(process.env.MAX_REQUESTS || 400); // 1回の実行で使うリクエスト上限
+const MIN_SUPPORTERS = Number(process.env.MIN_SUPPORTERS || 50); // 収録するサポーター数の下限
+const MAX_REQUESTS = Number(process.env.MAX_REQUESTS || 500); // 1回の実行で使うリクエスト上限
+const MAX_CATEGORY_SEARCHES = Number(process.env.MAX_CATEGORY_SEARCHES || 60); // カテゴリ検索の上限
+const MAX_SUPPORTING_REQUESTS = Number(process.env.MAX_SUPPORTING_REQUESTS || 60); // サポート一覧取得の上限
+const SUPPORTING_PAGES = Number(process.env.SUPPORTING_PAGES || 3); // 1人あたり何ページ（20人/ページ）たどるか
 const INTERVAL_MS = Number(process.env.REQUEST_INTERVAL_MS ?? 1100); // 60回/60秒を超えない間隔
-const REFRESH_AFTER_DAYS = Number(process.env.REFRESH_AFTER_DAYS || 7); // この日数より古い情報は更新
+const SUPPORTING_INTERVAL_MS = Number(process.env.SUPPORTING_INTERVAL_MS ?? 2100); // サポート一覧は30回/60秒
+const REFRESH_AFTER_DAYS = Number(process.env.REFRESH_AFTER_DAYS || 7); // 収録済みの人の情報を更新する間隔
+const RECRAWL_AFTER_DAYS = Number(process.env.RECRAWL_AFTER_DAYS || 30); // サポート一覧をたどり直す間隔
+const RECHECK_AFTER_DAYS = Number(process.env.RECHECK_AFTER_DAYS || 30); // 条件外だった人を調べ直す間隔
 const PROFILE_MAX = 100; // 紹介文は長すぎるとデータが重くなるので切り詰める
 
 if (!CLIENT_ID || !CLIENT_SECRET) {
@@ -32,16 +46,20 @@ if (!CLIENT_ID || !CLIENT_SECRET) {
 
 const AUTH = "Basic " + Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
 let requestCount = 0;
+let lastRequestAt = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const DAY = 86400000;
 
 class BudgetExceeded extends Error {}
 
-async function api(pathname, params = {}) {
+async function api(pathname, params = {}, interval = INTERVAL_MS) {
   if (requestCount >= MAX_REQUESTS) throw new BudgetExceeded();
   const url = new URL(pathname, API_BASE);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (requestCount > 0) await sleep(INTERVAL_MS);
+    const waitMs = lastRequestAt + interval - Date.now();
+    if (waitMs > 0) await sleep(waitMs);
+    lastRequestAt = Date.now();
     requestCount++;
     const res = await fetch(url, {
       headers: { Accept: "application/json", "X-Api-Version": "2.0", Authorization: AUTH },
@@ -83,6 +101,8 @@ function trim(text, max) {
   return [...s].length > max ? [...s].slice(0, max).join("") + "…" : s;
 }
 
+const idHash = (id) => createHash("sha256").update(String(id)).digest("hex").slice(0, 12);
+
 function applyUser(rec, user) {
   rec.sid = user.screen_id;
   rec.n = user.name;
@@ -96,26 +116,41 @@ async function main() {
   const data = await readJson(DATA_FILE, { updated: null, categories: {}, streamers: [] });
   const excludedList = await readJson(EXCLUDE_FILE, []);
   const excluded = new Set(excludedList.map((x) => String(x).toLowerCase().replace(/^@/, "")));
-  const isExcluded = (rec) =>
-    excluded.has(String(rec.id).toLowerCase()) || excluded.has(String(rec.sid || "").toLowerCase());
+  const isExcluded = (id, sid) =>
+    excluded.has(String(id).toLowerCase()) || excluded.has(String(sid || "").toLowerCase());
 
-  const byId = new Map(data.streamers.map((s) => [s.id, s]));
-  const newIds = [];
+  // 収録済み（条件を満たして情報を取得済み）の配信者
+  const byId = new Map(data.streamers.filter((s) => s.upd).map((s) => [s.id, s]));
+  // まだ調べていない候補: { id: カテゴリID or "" }。旧形式で streamers.json に残っていた未取得の人も候補に戻す
+  const pending = new Map(Object.entries(await readJson(PENDING_FILE, {})));
+  for (const s of data.streamers) if (!s.upd && !pending.has(s.id)) pending.set(s.id, s.cat || "");
+  // 条件外だった人: { IDのハッシュ: 確認日 }
+  const checked = await readJson(CHECKED_FILE, {});
+  const recheckBefore = Date.now() - RECHECK_AFTER_DAYS * DAY;
+  const recentlyRejected = (id) => {
+    const t = checked[idHash(id)];
+    return t && Date.parse(t) > recheckBefore;
+  };
+
   // categories: { サブカテゴリID: { m: メインカテゴリID, mn: メインカテゴリ名, sn: サブカテゴリ名 } }
   const categories = data.categories || {};
+  let foundLive = 0;
+  let foundCrawl = 0;
 
-  const ingest = (movies = []) => {
-    for (const { movie, broadcaster } of movies) {
-      if (!broadcaster?.id) continue;
-      let rec = byId.get(broadcaster.id);
-      if (!rec) {
-        rec = { id: broadcaster.id, sc: 0, seen: now, upd: null };
-        byId.set(rec.id, rec);
-        newIds.push(rec.id);
-      }
-      applyUser(rec, broadcaster);
-      if (movie?.category) rec.cat = movie.category;
+  const addCandidate = (id, cat) => {
+    if (!id || isExcluded(id)) return false;
+    const rec = byId.get(id);
+    if (rec) {
+      if (cat) rec.cat = cat; // 配信中に見つかったら最新のカテゴリに更新
+      return false;
     }
+    if (recentlyRejected(id)) return false;
+    if (pending.has(id)) {
+      if (cat) pending.set(id, cat);
+      return false;
+    }
+    pending.set(id, cat || "");
+    return true;
   };
 
   try {
@@ -130,57 +165,105 @@ async function main() {
     }
 
     // 2. 配信中ライブを検索
+    const ingest = (movies = []) => {
+      for (const { movie, broadcaster } of movies) if (addCandidate(broadcaster?.id, movie?.category)) foundLive++;
+    };
     ingest((await api("/search/lives", { type: "recommend", lang: "ja", limit: 100 }))?.movies);
     ingest((await api("/search/lives", { type: "new", lang: "ja", limit: 100 }))?.movies);
-    // カテゴリはリクエスト予算の半分までに抑え、毎回違う順で回して偏りを減らす
+    // カテゴリは毎回違う順で回して偏りを減らす
     subIds.sort(() => Math.random() - 0.5);
-    for (const sub of subIds.slice(0, Math.floor(MAX_REQUESTS / 2))) {
+    for (const sub of subIds.slice(0, MAX_CATEGORY_SEARCHES)) {
       ingest((await api("/search/lives", { type: "category", context: sub, lang: "ja", limit: 100 }))?.movies);
+    }
+
+    // 3. サポートしている人をたどる（まだたどっていない人を優先、その中ではサポーターが多い順）
+    const recrawlBefore = Date.now() - RECRAWL_AFTER_DAYS * DAY;
+    const crawlQueue = [...byId.values()]
+      .filter((s) => !s.cr || Date.parse(s.cr) < recrawlBefore)
+      .sort((a, b) => (a.cr ? 1 : 0) - (b.cr ? 1 : 0) || b.sc - a.sc);
+    let supportingRequests = 0;
+    crawl: for (const s of crawlQueue) {
+      for (let page = 0; page < SUPPORTING_PAGES; page++) {
+        if (supportingRequests >= MAX_SUPPORTING_REQUESTS) break crawl;
+        supportingRequests++;
+        const res = await api(`/users/${encodeURIComponent(s.id)}/supporting`, { offset: page * 20, limit: 20 }, SUPPORTING_INTERVAL_MS);
+        const list = res?.supporting || [];
+        for (const u of list) {
+          // 一度も配信していない人（last_movie_id が null）は候補にしない
+          if (u?.last_movie_id && addCandidate(u.id, "")) foundCrawl++;
+        }
+        if (list.length < 20) break;
+      }
+      s.cr = now;
     }
   } catch (e) {
     if (!(e instanceof BudgetExceeded)) throw e;
   }
 
-  // 3. サポーター数の取得・更新（新顔を優先、その次に情報が古い順）
-  const staleBefore = Date.now() - REFRESH_AFTER_DAYS * 86400000;
+  // 4. 候補を調べて条件を満たす人を収録し、収録済みの古い情報を更新する
+  const staleBefore = Date.now() - REFRESH_AFTER_DAYS * DAY;
   const queue = [
-    ...newIds,
+    ...[...pending.keys()].map((id) => ({ id, isNew: true })),
     ...[...byId.values()]
-      .filter((s) => !newIds.includes(s.id) && (!s.upd || Date.parse(s.upd) < staleBefore))
-      .sort((a, b) => (a.upd || "").localeCompare(b.upd || ""))
-      .map((s) => s.id),
+      .filter((s) => Date.parse(s.upd) < staleBefore)
+      .sort((a, b) => a.upd.localeCompare(b.upd))
+      .map((s) => ({ id: s.id, isNew: false })),
   ];
+  let added = 0;
+  let rejected = 0;
   let refreshed = 0;
   let removed = 0;
   try {
-    for (const id of queue) {
-      const rec = byId.get(id);
-      if (isExcluded(rec)) continue;
+    for (const { id, isNew } of queue) {
       const res = await api(`/users/${encodeURIComponent(id)}`);
-      if (res === null) { // 退会などで見つからない
-        byId.delete(id);
-        removed++;
-        continue;
+      const user = res?.user;
+      const sc = res?.supporter_count ?? 0;
+      const ok = user && !isExcluded(user.id, user.screen_id) && sc >= MIN_SUPPORTERS && user.last_movie_id;
+      if (isNew) {
+        const cat = pending.get(id);
+        pending.delete(id);
+        if (!ok) {
+          checked[idHash(id)] = now.slice(0, 10);
+          rejected++;
+          continue;
+        }
+        const rec = { id: user.id, sc, seen: now, upd: now };
+        applyUser(rec, user);
+        if (cat) rec.cat = cat;
+        byId.set(rec.id, rec);
+        added++;
+      } else {
+        if (!ok) { // 退会・サポーター減少などで条件を満たさなくなった
+          byId.delete(id);
+          if (user) checked[idHash(id)] = now.slice(0, 10);
+          removed++;
+          continue;
+        }
+        const rec = byId.get(id);
+        applyUser(rec, user);
+        rec.sc = sc;
+        rec.upd = now;
+        refreshed++;
       }
-      applyUser(rec, res.user);
-      rec.sc = res.supporter_count ?? 0;
-      rec.upd = new Date().toISOString();
-      refreshed++;
     }
   } catch (e) {
     if (!(e instanceof BudgetExceeded)) throw e;
   }
 
-  // 4. 除外して保存（サポーター数が未取得の新顔もファイルには残し、次回更新する。サイト側では upd が無い人は出さない）
+  // 5. 除外して保存
   const streamers = [...byId.values()]
-    .filter((s) => !isExcluded(s))
+    .filter((s) => !isExcluded(s.id, s.sid))
     .sort((a, b) => b.sc - a.sc || a.id.localeCompare(b.id));
-  const out = { updated: now, categories, streamers };
+  const out = { updated: now, min: MIN_SUPPORTERS, categories, streamers };
   await writeFile(DATA_FILE, JSON.stringify(out));
+  await mkdir(path.dirname(PENDING_FILE), { recursive: true });
+  await writeFile(PENDING_FILE, JSON.stringify(Object.fromEntries(pending)));
+  await writeFile(CHECKED_FILE, JSON.stringify(checked));
 
-  const excludedCount = byId.size - streamers.length;
   console.log(
-    `収録 ${streamers.length}人（新規 ${newIds.length} / 更新 ${refreshed} / 削除 ${removed} / 除外 ${excludedCount}） リクエスト ${requestCount}回`
+    `収録 ${streamers.length}人（追加 ${added} / 更新 ${refreshed} / 削除 ${removed}）` +
+      ` 候補 配信中から${foundLive}人・サポート一覧から${foundCrawl}人 / 条件外 ${rejected}人 / 未調査 ${pending.size}人` +
+      ` リクエスト ${requestCount}回`
   );
 }
 

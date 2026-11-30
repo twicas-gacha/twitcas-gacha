@@ -7,4 +7,6 @@ window.GACHA_CONFIG = {
   repo: "",
   // 収集データが空のとき、架空の配信者でデモ表示するか
   demoWhenEmpty: true,
+  // 表示するサポーター数の下限（収集側の MIN_SUPPORTERS が優先される）
+  minSupporters: 50,
 };

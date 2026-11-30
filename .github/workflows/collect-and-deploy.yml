@@ -21,7 +21,7 @@ jobs:
   collect:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -36,8 +36,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add site/data/streamers.json
+          git add site/data/streamers.json data/
           git diff --cached --quiet || git commit -m "配信者データを更新"
+          git pull --rebase origin main
           git push
 
   deploy:
