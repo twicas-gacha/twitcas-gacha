@@ -68,9 +68,25 @@
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},75%,62%)"/><stop offset="1" stop-color="hsl(${(hue + 50) % 360},70%,42%)"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/><text x="50" y="66" font-size="46" text-anchor="middle" fill="#fff" font-family="Dela Gothic One, sans-serif">${ch.replace(/[<&>]/g, "")}</text></svg>`;
     return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   }
+  // APIのアイコンURLは小さいサイズなので、同じ画像の大きいサイズのURLに置き換える
+  function hiRes(url) {
+    if (!url) return "";
+    return url
+      .replace(/(pbs\.twimg\.com\/profile_images\/.+)_(normal|bigger|mini)(\.\w+)$/, "$1_400x400$3")
+      .replace(/(googleusercontent\.com\/.+)=s\d+(-c)?$/, "$1=s400-c")
+      .replace(/^https:\/\/[^/]+\/image3s\/(img-twitcasting\.s3[^/]*\.amazonaws\.com\/.+)_64(\.\w+)$/, "https://$1_256$2");
+  }
   function img(s, cls) {
-    const el = h("img", { class: cls, alt: "", loading: "lazy", referrerpolicy: "no-referrer", src: s.img || avatar(s) });
-    el.addEventListener("error", () => { el.src = avatar(s); }, { once: true });
+    // 大きいサイズ → 元のサイズ → 自動生成アイコン の順に試す
+    const tries = [hiRes(s.img), s.img].filter((u, i, a) => u && a.indexOf(u) === i);
+    const el = h("img", { class: cls, alt: "", loading: "lazy", referrerpolicy: "no-referrer", src: tries.shift() || avatar(s) });
+    let done = false;
+    el.addEventListener("error", () => {
+      if (done) return;
+      const next = tries.shift();
+      if (!next) done = true;
+      el.src = next || avatar(s);
+    });
     return el;
   }
 
