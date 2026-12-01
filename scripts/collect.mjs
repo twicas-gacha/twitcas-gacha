@@ -139,7 +139,41 @@ async function probeMovie(id) {
   return null;
 }
 
-// cutoffSec（秒）以降に作られた最初の配信IDを二分探索で求める。hi は cutoff 以降の配信ID
+// 配信の作成日時（秒）を返す。非公開・削除済みなどで見えなければ null
+async function movieTime(id) {
+  const res = await api(`/movies/${id}`, {}, { soft: true });
+  const t = Number(res?.movie?.created);
+  return t > 0 ? t : null;
+}
+
+// 実在が分かっている配信ID（昇順）を手がかりに、cutoffSec をはさむ2つの配信IDを二分探索で求める。
+// known: { id, t? }[]（t が分かっているものは問い合わせない）
+// 返り値: { before: cutoff より前の最後の配信ID（なければ null）, after: cutoff 以降の最初の配信ID } / 求められなければ null
+async function bracketFromKnown(known, cutoffSec) {
+  const cands = [...known].sort((a, b) => a.id - b.id);
+  let left = 0;
+  let right = cands.length; // [left, right) の中で「cutoff 以降の最初の位置」を探す
+  let misses = 0;
+  while (left < right) {
+    const mid = (left + right) >> 1;
+    const c = cands[mid];
+    const t = c.t ?? (await movieTime(c.id));
+    if (t == null) {
+      // 見えない配信は候補から外して探し直す。何度も続くときは諦める
+      if (++misses > 15) return null;
+      cands.splice(mid, 1);
+      right--;
+      continue;
+    }
+    c.t = t;
+    if (t >= cutoffSec) right = mid;
+    else left = mid + 1;
+  }
+  if (left >= cands.length) return null;
+  return { before: left > 0 ? cands[left - 1].id : null, after: cands[left].id };
+}
+
+// （予備）IDを当てずっぽうに試して二分探索する方法。hi は cutoff 以降の配信ID
 async function findSinceId(lo, hi, cutoffSec) {
   let misses = 0;
   while (hi - lo > 20) {
@@ -190,7 +224,8 @@ async function main() {
   const cutoff = new Date();
   cutoff.setMonth(cutoff.getMonth() - ACTIVE_MONTHS);
   const cutoffSec = Math.floor(cutoff.getTime() / 1000);
-  let sinceId = meta.sinceDay === today && meta.months === ACTIVE_MONTHS ? Number(meta.sinceId) : null;
+  // 基準IDは1日1回求めれば足りる。ただし範囲を絞りきれなかったとき（exact でない）は毎回求め直す
+  let sinceId = meta.sinceDay === today && meta.months === ACTIVE_MONTHS && meta.exact !== false ? Number(meta.sinceId) : null;
   const isRecent = (lm) => sinceId == null || Number(lm) >= sinceId;
 
   // categories: { サブカテゴリID: { m: メインカテゴリID, mn: メインカテゴリ名, sn: サブカテゴリ名 } }
@@ -198,6 +233,7 @@ async function main() {
   let foundLive = 0;
   let foundCrawl = 0;
   let newestMovie = null; // 見つかった中で一番新しい配信 { id, t }
+  const liveMovies = []; // 配信中の枠として見つかった配信 { id, t }（作成日時が分かっている）
 
   const addCandidate = (id, cat) => {
     if (!id || isExcluded(id)) return false;
@@ -217,8 +253,10 @@ async function main() {
   const ingest = (movies = []) => {
     for (const { movie, broadcaster } of movies) {
       if (!broadcaster?.id) continue;
-      if (movie?.id && movie?.created && (!newestMovie || Number(movie.id) > newestMovie.id)) {
-        newestMovie = { id: Number(movie.id), t: Number(movie.created) };
+      if (movie?.id && movie?.created) {
+        const m = { id: Number(movie.id), t: Number(movie.created) };
+        liveMovies.push(m);
+        if (!newestMovie || m.id > newestMovie.id) newestMovie = m;
       }
       // いま配信中なので、収録済みの人の最後の配信IDをその場で更新できる
       const rec = byId.get(broadcaster.id);
@@ -243,17 +281,44 @@ async function main() {
     ingest((await api("/search/lives", { type: "recommend", lang: "ja", limit: 100 }))?.movies);
 
     // 2. 1か月前の基準ID（1日1回）
-    if (sinceId == null && newestMovie) {
-      const lo = Number(meta.sinceId) || 1;
-      const found = await findSinceId(Math.min(lo, newestMovie.id), newestMovie.id, cutoffSec);
+    if (sinceId == null) {
+      // まず、実在が分かっている配信ID（配信中の枠と、収録済みの人の最後の配信）を手がかりに探す
+      const known = new Map();
+      for (const m of liveMovies) known.set(m.id, m);
+      for (const s of byId.values()) if (s.lm && !known.has(Number(s.lm))) known.set(Number(s.lm), { id: Number(s.lm) });
+      let found = null;
+      let how = "";
+      let exact = true;
+      const br = await bracketFromKnown(known.values(), cutoffSec);
+      if (br) {
+        if (br.before == null || br.after - br.before <= 20) {
+          found = br.after;
+          how = `実在する配信ID ${known.size}件から`;
+        } else {
+          // 2つの間をさらに絞り込む。絞り込めなければ、外しすぎないように古いほう寄りにする
+          found = await findSinceId(br.before, br.after, cutoffSec);
+          how = found ? `実在する配信ID ${known.size}件から範囲を絞って` : `実在する配信ID ${known.size}件から（範囲は広め）`;
+          if (!found) {
+            found = br.before + 1;
+            exact = false;
+          }
+        }
+      }
+      // だめなら、IDを当てずっぽうに試す方法で探す
+      if (!found && newestMovie) {
+        const lo = meta.months === ACTIVE_MONTHS ? Number(meta.sinceId) || 1 : 1;
+        found = await findSinceId(Math.min(lo, newestMovie.id), newestMovie.id, cutoffSec);
+        how = "IDを試す方法で";
+      }
       if (found) {
         sinceId = found;
         meta.sinceId = String(found);
         meta.sinceDay = today;
         meta.months = ACTIVE_MONTHS;
-        console.log(`${ACTIVE_MONTHS}か月前の基準配信ID: ${found}`);
+        meta.exact = exact;
+        console.log(`${ACTIVE_MONTHS}か月前の基準配信ID: ${found}（${how}求めた）`);
       } else {
-        console.warn("基準配信IDが求められなかったため、今回は配信時期での判定を見送る");
+        console.warn(`基準配信IDが求められなかったため、今回は配信時期での判定を見送る（配信中の枠 ${liveMovies.length}件）`);
       }
     }
 
