@@ -41,7 +41,9 @@
   let KEY = "tcgacha_v1";
 
   // ---------- 保存 ----------
-  const defaults = () => ({ owned: {}, got: {}, fav: {}, points: 0, draws: 0, tens: 0, unlocked: [], achv: [], daily: "", skip: false });
+  // cards: 引いたカードの控え。配信者が収録から外れても図鑑に残すために使う
+  const defaults = () => ({ owned: {}, got: {}, fav: {}, cards: {}, points: 0, draws: 0, tens: 0, unlocked: [], achv: [], daily: "", skip: false });
+  const snapshot = (s) => ({ id: s.id, n: s.n, sid: s.sid, img: s.img, p: s.p, lv: s.lv, sc: s.sc, ri: s.ri, main: s.main, mainName: s.mainName, subName: s.subName, demo: s.demo });
   function load() {
     try {
       return Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || "{}"));
@@ -100,6 +102,7 @@
     const minSup = Number(data?.min ?? CFG.minSupporters ?? 0);
     let list = (data?.streamers || []).filter((s) => s.upd && s.n && s.sc >= minSup);
     if (data?.min != null) document.querySelectorAll(".min-sup").forEach((el) => { el.textContent = data.min; });
+    if (data?.months != null) document.querySelectorAll(".active-months").forEach((el) => { el.textContent = data.months; });
     if (!list.length && CFG.demoWhenEmpty !== false && window.makeDemoData) {
       data = window.makeDemoData();
       list = data.streamers;
@@ -160,6 +163,7 @@
     const isNew = !state.owned[s.id];
     state.owned[s.id] = (state.owned[s.id] || 0) + 1;
     if (isNew) state.got[s.id] = Date.now();
+    state.cards[s.id] = snapshot(s);
     const pt = R[s.ri].pt + (isNew ? 0 : DUP_BONUS);
     state.points += pt;
     state.draws++;
@@ -169,8 +173,14 @@
   const isUnlocked = (id) => id === "all" || state.unlocked.includes(id);
 
   // ---------- 実績 ----------
-  const ownedCount = () => Object.keys(state.owned).filter((id) => BYID.has(id)).length;
-  const hasRarity = (i) => Object.keys(state.owned).some((id) => BYID.get(id)?.ri <= i);
+  // 収録から外れた配信者のカードも数える（実績の進み具合が減らないように）
+  const ownedCount = () => Object.keys(state.owned).length;
+  const hasRarity = (i) => Object.keys(state.owned).some((id) => (BYID.get(id) ?? state.cards[id])?.ri <= i);
+  // 図鑑に出すカード: 収録中のものは最新の情報、外れたものは引いたときの控え
+  const ownedCards = () =>
+    Object.keys(state.owned)
+      .map((id) => BYID.get(id) ?? (state.cards[id] && { ...state.cards[id], retired: true }))
+      .filter(Boolean);
   const ACHV = [
     { id: "d1", name: "はじめての1枚", desc: "ガチャを1回引く", pt: 10, ok: () => state.draws >= 1 },
     { id: "d10", name: "初見さん卒業", desc: "ガチャを10回引く", pt: 20, ok: () => state.draws >= 10 },
@@ -225,13 +235,14 @@
     const genre = s.subName && s.subName !== s.mainName ? `${s.mainName}・${s.subName}` : s.mainName;
     return h("article", { class: `card r-${r}${big ? "" : " mini"}` },
       h("div", { class: "c-head" }, h("span", { class: "c-name" }, s.n), h("span", { class: "c-rar" }, r)),
-      h("div", { class: "c-img" }, img(s), isNew ? h("span", { class: "c-new" }, "NEW") : null),
+      h("div", { class: "c-img" }, img(s), isNew ? h("span", { class: "c-new" }, "NEW") : null,
+        s.retired ? h("span", { class: "c-retired" }, "掲載終了") : null),
       big ? h("div", { class: "c-meta" }, h("span", {}, genre), h("span", {}, "@" + s.sid)) : null,
       big ? h("p", { class: "c-bio" }, s.p || "自己紹介はまだない") : null,
       big
         ? h("div", { class: "c-stat" }, h("span", {}, "サポーター"), h("b", {}, fmt(s.sc)), h("span", {}, "人"))
         : h("div", { class: "c-mini-stat" }, fmt(s.sc) + "人"),
-      big ? h("div", { class: "c-foot" }, h("span", {}, "Lv." + (s.lv ?? 0)), h("span", {}, `No.${fmt(s.no)} / ${fmt(ALL.length)}`)) : null
+      big ? h("div", { class: "c-foot" }, h("span", {}, "Lv." + (s.lv ?? 0)), h("span", {}, s.retired ? "掲載終了" : `No.${fmt(s.no)} / ${fmt(ALL.length)}`)) : null
     );
   }
   function cardActions(s) {
@@ -465,8 +476,11 @@
   // ---------- 図鑑 ----------
   function renderZukan() {
     const owned = ALL.filter((s) => state.owned[s.id]);
+    const cards = ownedCards();
+    const retiredCount = cards.filter((s) => s.retired).length;
     $("#zukan-summary").replaceChildren(
-      h("p", { class: "z-total" }, h("b", {}, fmt(owned.length)), ` / ${fmt(ALL.length)}人`),
+      h("p", { class: "z-total" }, h("b", {}, fmt(owned.length)), ` / ${fmt(ALL.length)}人`,
+        retiredCount ? h("small", { class: "z-retired" }, `ほかに掲載終了のカード ${fmt(retiredCount)}枚`) : null),
       h("div", { class: "z-bars" },
         R.map((r, i) => {
           const total = ALL.filter((s) => s.ri === i).length;
@@ -483,9 +497,9 @@
     const fc = $("#f-cat").value;
     const sort = $("#f-sort").value;
     const favOnly = $("#f-fav").checked;
-    let list = owned.filter((s) => (fr === "" || s.ri === Number(fr)) && (fc === "" || s.main === fc) && (!favOnly || state.fav[s.id]));
+    let list = cards.filter((s) => (fr === "" || s.ri === Number(fr)) && (fc === "" || s.main === fc) && (!favOnly || state.fav[s.id]));
     if (sort === "new") list.sort((a, b) => (state.got[b.id] || 0) - (state.got[a.id] || 0));
-    else if (sort === "rank") list.sort((a, b) => a.no - b.no);
+    else if (sort === "rank") list.sort((a, b) => b.sc - a.sc);
     else list.sort((a, b) => state.owned[b.id] - state.owned[a.id]);
     const grid = $("#zukan-grid");
     const shown = list.slice(0, 300);
@@ -499,9 +513,9 @@
       }),
       list.length > shown.length ? h("p", { class: "more" }, `ほか${fmt(list.length - shown.length)}人。絞り込むと表示できる`) : ""
     );
-    $("#zukan-empty").hidden = owned.length > 0;
-    $("#zukan-empty").textContent = owned.length ? "" : "まだカードがない。ガチャを引くとここに並ぶ。";
-    if (owned.length && !list.length) grid.append(h("p", { class: "more" }, "この条件のカードはまだない"));
+    $("#zukan-empty").hidden = cards.length > 0;
+    $("#zukan-empty").textContent = cards.length ? "" : "まだカードがない。ガチャを引くとここに並ぶ。";
+    if (cards.length && !list.length) grid.append(h("p", { class: "more" }, "この条件のカードはまだない"));
   }
   function setupFilters() {
     const fr = $("#f-rarity");
@@ -577,6 +591,8 @@
   async function init() {
     const data = await loadData();
     state = load();
+    // 前から持っているカードの控えを、いまの収録データで作り直す（外れた人の控えはそのまま残す）
+    for (const id of Object.keys(state.owned)) if (BYID.has(id)) state.cards[id] = snapshot(BYID.get(id));
     if (matchMedia("(prefers-reduced-motion: reduce)").matches && !localStorage.getItem(KEY)) state.skip = true;
     $("#demo-banner").hidden = !isDemo;
     const today = new Date().toLocaleDateString("ja-JP");

@@ -30,7 +30,7 @@
   <!-- ガチャ -->
   <section id="view-gacha" class="view">
     <div class="packs" id="pack-list" role="tablist" aria-label="パックを選ぶ"></div>
-    <p class="lead">パックを開けると実在のツイキャス配信者がカードで出てくる。サポーターが多いほどレア。1回引くのは何回でも無料。<br>収録しているのは、サポーター<span class="min-sup">50</span>人以上で配信したことのある配信者。</p>
+    <p class="lead">パックを開けると実在のツイキャス配信者がカードで出てくる。サポーターが多いほどレア。1回引くのは何回でも無料。<br>収録しているのは、サポーター<span class="min-sup">50</span>人以上で、直近<span class="active-months">3</span>か月以内に配信した配信者。</p>
     <div class="stage">
       <div class="wall" id="wall" aria-hidden="true"></div>
       <button class="pack" id="pack" aria-label="パックを開ける">
@@ -85,7 +85,8 @@
       <li>配信中の枠を検索する</li>
       <li>収録済みの配信者がサポートしている人をたどる</li>
     </ul>
-    <p>見つかった人のうち、<strong>サポーターが<span class="min-sup">50</span>人以上で、配信したことのある人だけ</strong>を収録し、名前・アイコン・自己紹介・サポーター数を表示しています。配信をしないリスナーの方や、サポーターが<span class="min-sup">50</span>人に満たない方は収録しません。レア度はサポーター数の順位で決まります。</p>
+    <p>見つかった人のうち、<strong>サポーターが<span class="min-sup">50</span>人以上で、直近<span class="active-months">3</span>か月以内に配信した人だけ</strong>を収録し、名前・アイコン・自己紹介・サポーター数を表示しています。配信をしないリスナーの方、サポーターが<span class="min-sup">50</span>人に満たない方、<span class="active-months">3</span>か月以上配信していない方は収録しません。収録後に条件を満たさなくなった方は、次の更新でガチャから外れます。レア度はサポーター数の順位で決まります。</p>
+    <p>ガチャから外れた配信者のカードも、すでに引いた方の図鑑には「掲載終了」として残り、実績やポイントはそのままです。</p>
     <p id="data-updated"></p>
     <h2>掲載をやめてほしい場合</h2>
     <p>ご本人からの申請があれば、次回のデータ更新（1時間ごと）で図鑑とガチャから外します。外したあとに再び収録されることはありません。</p>

@@ -1,16 +1,25 @@
 // ツイキャス配信者を収集して site/data/streamers.json に貯めるスクリプト
 // 使い方: TWITCAS_CLIENT_ID=xxx TWITCAS_CLIENT_SECRET=yyy node scripts/collect.mjs
 //
-// 収録する条件: サポーター数が MIN_SUPPORTERS（既定50）人以上で、配信したことがある人
+// 収録する条件（すべて満たす人だけ）
+//   - サポーター数が MIN_SUPPORTERS（既定50）人以上
+//   - 直近 ACTIVE_MONTHS（既定3）か月以内に配信している
+//
+// 「直近3か月以内に配信したか」の判定:
+//   ツイキャスの配信（ムービー）IDは時間とともに増えていく。そこで、ちょうど3か月前の配信IDを
+//   二分探索で1日1回だけ求めておき（基準ID）、各配信者の「最後の配信ID」がそれ以上かどうかで判定する。
+//   これで1人ごとに配信日を問い合わせる必要がない。
 //
 // 1回の実行でやること
-//   1. 配信中カテゴリ一覧を取得（カテゴリ名の対応表を更新）
-//   2. おすすめ・新着・各カテゴリの配信中ライブを検索して、候補を見つける
-//   3. 収録済みの配信者が「サポートしている人」をたどって、配信中でない候補も見つける
-//   4. 候補のサポーター数などを調べ、条件を満たす人だけ収録する。収録済みの人も定期的に更新する
-//   5. 掲載停止リスト（site/data/excluded.json）に載っている配信者を除外して保存
+//   1. 配信中カテゴリ一覧と、おすすめの配信中ライブを取得
+//   2. 3か月前の基準IDを求める（その日まだ求めていなければ）
+//   3. まだ最後の配信IDを確認していない収録済みの人がいれば、新しい候補探しを休んで確認を優先する
+//      いなければ、新着・カテゴリ別の配信中ライブと「サポートしている人」の一覧から候補を探す
+//   4. 最後の配信が基準より古くなった人を外す
+//   5. 候補・未確認の人・情報が古い人のサポーター数と最後の配信IDを調べ、条件を満たす人だけ収録する
+//   6. 掲載停止リスト（site/data/excluded.json）に載っている配信者を除外して保存
 //
-// 条件を満たさなかった人（配信しないリスナーなど）の情報は公開データに残さない。
+// 条件を満たさなかった人の情報は公開データに残さない。
 // 同じ人を何度も調べないよう、IDを短いハッシュにしたものだけを data/checked.json に記録する。
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
@@ -23,11 +32,13 @@ const DATA_FILE = path.join(ROOT, "site/data/streamers.json");
 const EXCLUDE_FILE = path.join(ROOT, "site/data/excluded.json");
 const PENDING_FILE = path.join(ROOT, "data/pending.json"); // まだ調べていない候補のID
 const CHECKED_FILE = path.join(ROOT, "data/checked.json"); // 条件外だった人（IDのハッシュと確認日）
+const META_FILE = path.join(ROOT, "data/meta.json"); // 3か月前の基準IDなど
 
 const API_BASE = process.env.TWITCAS_API_BASE || "https://apiv2.twitcasting.tv";
 const CLIENT_ID = process.env.TWITCAS_CLIENT_ID;
 const CLIENT_SECRET = process.env.TWITCAS_CLIENT_SECRET;
 const MIN_SUPPORTERS = Number(process.env.MIN_SUPPORTERS || 50); // 収録するサポーター数の下限
+const ACTIVE_MONTHS = Number(process.env.ACTIVE_MONTHS || 3); // 直近何か月以内に配信した人を収録するか
 const MAX_REQUESTS = Number(process.env.MAX_REQUESTS || 500); // 1回の実行で使うリクエスト上限
 const MAX_CATEGORY_SEARCHES = Number(process.env.MAX_CATEGORY_SEARCHES || 60); // カテゴリ検索の上限
 const MAX_SUPPORTING_REQUESTS = Number(process.env.MAX_SUPPORTING_REQUESTS || 60); // サポート一覧取得の上限
@@ -55,7 +66,8 @@ const DAY = 86400000;
 
 class BudgetExceeded extends Error {}
 
-async function api(pathname, params = {}, interval = INTERVAL_MS) {
+// soft: true のときは 4xx を null として返す（非公開・削除済みの配信の確認用）
+async function api(pathname, params = {}, { interval = INTERVAL_MS, soft = false } = {}) {
   if (requestCount >= MAX_REQUESTS) throw new BudgetExceeded();
   if (MAX_MINUTES && Date.now() - STARTED_AT > MAX_MINUTES * 60000) throw new BudgetExceeded();
   const url = new URL(pathname, API_BASE);
@@ -84,6 +96,7 @@ async function api(pathname, params = {}, interval = INTERVAL_MS) {
         await sleep(61000);
         continue;
       }
+      if (soft && res.status < 500) return null;
       throw new Error(`API error ${res.status} ${url.pathname}: ${JSON.stringify(body)}`);
     }
     return body;
@@ -113,24 +126,56 @@ function applyUser(rec, user) {
   rec.img = user.image;
   rec.p = trim(user.profile, PROFILE_MAX);
   rec.lv = user.level ?? rec.lv ?? 0;
+  if (user.last_movie_id) rec.lm = String(user.last_movie_id);
+}
+
+// 指定したID付近で実在する配信を探して { id, t(作成日時・秒) } を返す。見つからなければ null
+async function probeMovie(id) {
+  for (let k = 0; k < 6; k++) {
+    const res = await api(`/movies/${id + k}`, {}, { soft: true });
+    const m = res?.movie;
+    if (m?.created) return { id: Number(m.id), t: Number(m.created) };
+  }
+  return null;
+}
+
+// cutoffSec（秒）以降に作られた最初の配信IDを二分探索で求める。hi は cutoff 以降の配信ID
+async function findSinceId(lo, hi, cutoffSec) {
+  let misses = 0;
+  while (hi - lo > 20) {
+    const mid = Math.floor((lo + hi) / 2);
+    const p = await probeMovie(mid);
+    if (!p) {
+      // 付近に見える配信がない。何度も続くときは探索を諦める
+      if (++misses > 5) return null;
+      lo = mid;
+      continue;
+    }
+    if (p.t >= cutoffSec) hi = Math.min(hi, p.id);
+    else lo = Math.max(lo, p.id);
+  }
+  return hi;
 }
 
 async function main() {
   const now = new Date().toISOString();
+  const today = now.slice(0, 10);
   const data = await readJson(DATA_FILE, { updated: null, categories: {}, streamers: [] });
   const excludedList = await readJson(EXCLUDE_FILE, []);
   const excluded = new Set(excludedList.map((x) => String(x).toLowerCase().replace(/^@/, "")));
   const isExcluded = (id, sid) =>
     excluded.has(String(id).toLowerCase()) || excluded.has(String(sid || "").toLowerCase());
+  const meta = await readJson(META_FILE, {});
 
   // 条件外だった人: { IDのハッシュ: 確認日 }
   const checked = await readJson(CHECKED_FILE, {});
+  const reject = (id) => { checked[idHash(id)] = today; };
   // 収録済み（条件を満たして情報を取得済み）の配信者。条件を変えたときに満たさなくなった人はここで外す
   const byId = new Map();
   for (const s of data.streamers) {
     if (!s.upd) continue;
     if (s.sc >= MIN_SUPPORTERS) byId.set(s.id, s);
-    else checked[idHash(s.id)] = now.slice(0, 10);
+    else reject(s.id);
   }
   // まだ調べていない候補: { id: カテゴリID or "" }。旧形式で streamers.json に残っていた未取得の人も候補に戻す
   const pending = new Map(Object.entries(await readJson(PENDING_FILE, {})));
@@ -141,10 +186,18 @@ async function main() {
     return t && Date.parse(t) > recheckBefore;
   };
 
+  // 3か月前の時刻
+  const cutoff = new Date();
+  cutoff.setMonth(cutoff.getMonth() - ACTIVE_MONTHS);
+  const cutoffSec = Math.floor(cutoff.getTime() / 1000);
+  let sinceId = meta.sinceDay === today && meta.months === ACTIVE_MONTHS ? Number(meta.sinceId) : null;
+  const isRecent = (lm) => sinceId == null || Number(lm) >= sinceId;
+
   // categories: { サブカテゴリID: { m: メインカテゴリID, mn: メインカテゴリ名, sn: サブカテゴリ名 } }
   const categories = data.categories || {};
   let foundLive = 0;
   let foundCrawl = 0;
+  let newestMovie = null; // 見つかった中で一番新しい配信 { id, t }
 
   const addCandidate = (id, cat) => {
     if (!id || isExcluded(id)) return false;
@@ -161,9 +214,24 @@ async function main() {
     pending.set(id, cat || "");
     return true;
   };
+  const ingest = (movies = []) => {
+    for (const { movie, broadcaster } of movies) {
+      if (!broadcaster?.id) continue;
+      if (movie?.id && movie?.created && (!newestMovie || Number(movie.id) > newestMovie.id)) {
+        newestMovie = { id: Number(movie.id), t: Number(movie.created) };
+      }
+      // いま配信中なので、収録済みの人の最後の配信IDをその場で更新できる
+      const rec = byId.get(broadcaster.id);
+      if (rec && movie?.id) rec.lm = String(movie.id);
+      if (addCandidate(broadcaster.id, movie?.category)) foundLive++;
+    }
+  };
+
+  // 最後の配信IDをまだ確認していない収録済みの人
+  const unverified = () => [...byId.values()].filter((s) => !s.lm);
 
   try {
-    // 1. カテゴリ一覧
+    // 1. カテゴリ一覧と、おすすめの配信中ライブ
     const cats = await api("/categories", { lang: "ja" });
     const subIds = [];
     for (const c of cats?.categories || []) {
@@ -172,70 +240,100 @@ async function main() {
         if (sc.count > 0) subIds.push(sc.id);
       }
     }
-
-    // 2. 配信中ライブを検索
-    const ingest = (movies = []) => {
-      for (const { movie, broadcaster } of movies) if (addCandidate(broadcaster?.id, movie?.category)) foundLive++;
-    };
     ingest((await api("/search/lives", { type: "recommend", lang: "ja", limit: 100 }))?.movies);
-    ingest((await api("/search/lives", { type: "new", lang: "ja", limit: 100 }))?.movies);
-    // カテゴリは毎回違う順で回して偏りを減らす
-    subIds.sort(() => Math.random() - 0.5);
-    for (const sub of subIds.slice(0, MAX_CATEGORY_SEARCHES)) {
-      ingest((await api("/search/lives", { type: "category", context: sub, lang: "ja", limit: 100 }))?.movies);
+
+    // 2. 3か月前の基準ID（1日1回）
+    if (sinceId == null && newestMovie) {
+      const lo = Number(meta.sinceId) || 1;
+      const found = await findSinceId(Math.min(lo, newestMovie.id), newestMovie.id, cutoffSec);
+      if (found) {
+        sinceId = found;
+        meta.sinceId = String(found);
+        meta.sinceDay = today;
+        meta.months = ACTIVE_MONTHS;
+        console.log(`${ACTIVE_MONTHS}か月前の基準配信ID: ${found}`);
+      } else {
+        console.warn("基準配信IDが求められなかったため、今回は配信時期での判定を見送る");
+      }
     }
 
-    // 3. サポートしている人をたどる（まだたどっていない人を優先、その中ではサポーターが多い順）
-    const recrawlBefore = Date.now() - RECRAWL_AFTER_DAYS * DAY;
-    const crawlQueue = [...byId.values()]
-      .filter((s) => !s.cr || Date.parse(s.cr) < recrawlBefore)
-      .sort((a, b) => (a.cr ? 1 : 0) - (b.cr ? 1 : 0) || b.sc - a.sc);
-    let supportingRequests = 0;
-    // 未調査の候補が十分たまっているときは、たどるのを休んで調査を優先する
-    const crawlLimit = pending.size >= PENDING_TARGET ? 0 : MAX_SUPPORTING_REQUESTS;
-    crawl: for (const s of crawlQueue) {
-      if (supportingRequests >= crawlLimit) break;
-      for (let page = 0; page < SUPPORTING_PAGES; page++) {
-        if (supportingRequests >= crawlLimit) break crawl;
-        supportingRequests++;
-        const res = await api(`/users/${encodeURIComponent(s.id)}/supporting`, { offset: page * 20, limit: 20 }, SUPPORTING_INTERVAL_MS);
-        const list = res?.supporting || [];
-        for (const u of list) {
-          // 一度も配信していない人（last_movie_id が null）は候補にしない
-          if (u?.last_movie_id && addCandidate(u.id, "")) foundCrawl++;
-        }
-        if (list.length < 20) break;
+    // 3. 未確認の人がいなければ、新しい候補を探す
+    if (unverified().length === 0) {
+      ingest((await api("/search/lives", { type: "new", lang: "ja", limit: 100 }))?.movies);
+      subIds.sort(() => Math.random() - 0.5);
+      for (const sub of subIds.slice(0, MAX_CATEGORY_SEARCHES)) {
+        ingest((await api("/search/lives", { type: "category", context: sub, lang: "ja", limit: 100 }))?.movies);
       }
-      s.cr = now;
+
+      // サポートしている人をたどる（まだたどっていない人を優先、その中ではサポーターが多い順）
+      const recrawlBefore = Date.now() - RECRAWL_AFTER_DAYS * DAY;
+      const crawlQueue = [...byId.values()]
+        .filter((s) => !s.cr || Date.parse(s.cr) < recrawlBefore)
+        .sort((a, b) => (a.cr ? 1 : 0) - (b.cr ? 1 : 0) || b.sc - a.sc);
+      let supportingRequests = 0;
+      // 未調査の候補が十分たまっているときは、たどるのを休んで調査を優先する
+      const crawlLimit = pending.size >= PENDING_TARGET ? 0 : MAX_SUPPORTING_REQUESTS;
+      crawl: for (const s of crawlQueue) {
+        if (supportingRequests >= crawlLimit) break;
+        for (let page = 0; page < SUPPORTING_PAGES; page++) {
+          if (supportingRequests >= crawlLimit) break crawl;
+          supportingRequests++;
+          const res = await api(`/users/${encodeURIComponent(s.id)}/supporting`, { offset: page * 20, limit: 20 }, { interval: SUPPORTING_INTERVAL_MS });
+          const list = res?.supporting || [];
+          for (const u of list) {
+            // 一度も配信していない人や、最後の配信が3か月より前の人は候補にしない
+            if (u?.last_movie_id && isRecent(u.last_movie_id) && addCandidate(u.id, "")) foundCrawl++;
+          }
+          if (list.length < 20) break;
+        }
+        s.cr = now;
+      }
     }
   } catch (e) {
     if (!(e instanceof BudgetExceeded)) throw e;
   }
 
-  // 4. 候補を調べて条件を満たす人を収録し、収録済みの古い情報を更新する
+  // 4. 最後の配信が基準より古くなった人を外す（問い合わせ不要）
+  let removed = 0;
+  if (sinceId != null) {
+    for (const s of [...byId.values()]) {
+      if (s.lm && !isRecent(s.lm)) {
+        byId.delete(s.id);
+        reject(s.id);
+        removed++;
+      }
+    }
+  }
+
+  // 5. 候補・未確認の人・情報が古い人を調べる
   const staleBefore = Date.now() - REFRESH_AFTER_DAYS * DAY;
   const queue = [
     ...[...pending.keys()].map((id) => ({ id, isNew: true })),
+    ...unverified().map((s) => ({ id: s.id, isNew: false })),
     ...[...byId.values()]
-      .filter((s) => Date.parse(s.upd) < staleBefore)
+      .filter((s) => s.lm && Date.parse(s.upd) < staleBefore)
       .sort((a, b) => a.upd.localeCompare(b.upd))
       .map((s) => ({ id: s.id, isNew: false })),
   ];
   let added = 0;
   let rejected = 0;
   let refreshed = 0;
-  let removed = 0;
   try {
     for (const { id, isNew } of queue) {
       const res = await api(`/users/${encodeURIComponent(id)}`);
       const user = res?.user;
       const sc = res?.supporter_count ?? 0;
-      const ok = user && !isExcluded(user.id, user.screen_id) && sc >= MIN_SUPPORTERS && user.last_movie_id;
+      const ok =
+        user &&
+        !isExcluded(user.id, user.screen_id) &&
+        sc >= MIN_SUPPORTERS &&
+        user.last_movie_id &&
+        isRecent(user.last_movie_id);
       if (isNew) {
         const cat = pending.get(id);
         pending.delete(id);
         if (!ok) {
-          checked[idHash(id)] = now.slice(0, 10);
+          reject(id);
           rejected++;
           continue;
         }
@@ -245,9 +343,9 @@ async function main() {
         byId.set(rec.id, rec);
         added++;
       } else {
-        if (!ok) { // 退会・サポーター減少などで条件を満たさなくなった
+        if (!ok) { // 退会・サポーター減少・3か月以上配信なしなどで条件を満たさなくなった
           byId.delete(id);
-          if (user) checked[idHash(id)] = now.slice(0, 10);
+          if (user) reject(id);
           removed++;
           continue;
         }
@@ -262,18 +360,20 @@ async function main() {
     if (!(e instanceof BudgetExceeded)) throw e;
   }
 
-  // 5. 除外して保存
+  // 6. 除外して保存
   const streamers = [...byId.values()]
     .filter((s) => !isExcluded(s.id, s.sid))
     .sort((a, b) => b.sc - a.sc || a.id.localeCompare(b.id));
-  const out = { updated: now, min: MIN_SUPPORTERS, categories, streamers };
+  const out = { updated: now, min: MIN_SUPPORTERS, months: ACTIVE_MONTHS, categories, streamers };
   await writeFile(DATA_FILE, JSON.stringify(out));
   await mkdir(path.dirname(PENDING_FILE), { recursive: true });
   await writeFile(PENDING_FILE, JSON.stringify(Object.fromEntries(pending)));
   await writeFile(CHECKED_FILE, JSON.stringify(checked));
+  await writeFile(META_FILE, JSON.stringify(meta));
 
+  const left = streamers.filter((s) => !s.lm).length;
   console.log(
-    `収録 ${streamers.length}人（追加 ${added} / 更新 ${refreshed} / 削除 ${removed}）` +
+    `収録 ${streamers.length}人（追加 ${added} / 更新 ${refreshed} / 削除 ${removed} / 配信時期の未確認 ${left}人）` +
       ` 候補 配信中から${foundLive}人・サポート一覧から${foundCrawl}人 / 条件外 ${rejected}人 / 未調査 ${pending.size}人` +
       ` リクエスト ${requestCount}回`
   );
