@@ -284,6 +284,7 @@
     ovStage.replaceChildren();
     ovActions.replaceChildren();
     skipRequested = false;
+    ov.scrollTop = 0; // 結果は上から見せる
   }
   function closeOverlay() {
     ov.hidden = true;
@@ -347,7 +348,7 @@
       h("button", { class: "btn primary", onclick: () => drawSingle() }, "もう1回"),
       h("button", { class: "btn", onclick: closeOverlay }, "閉じる")
     );
-    ovActions.firstChild.focus();
+    ovActions.firstChild.focus({ preventScroll: true });
     checkAchv();
   }
 
@@ -400,7 +401,7 @@
       h("button", { class: "btn primary", onclick: () => drawTen() }, `もう10連（${COST10}pt）`),
       h("button", { class: "btn", onclick: closeOverlay }, "閉じる")
     );
-    ovActions.lastChild.focus();
+    ovActions.lastChild.focus({ preventScroll: true });
     checkAchv();
   }
 

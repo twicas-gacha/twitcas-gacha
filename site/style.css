@@ -186,11 +186,13 @@ main { max-width: 980px; margin: 0 auto; padding: 20px 20px 80px; }
   position: fixed; inset: 0; z-index: 50;
   background: radial-gradient(ellipse at center, #2b2668 0%, #0d0b26 75%);
   color: var(--white);
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+  display: flex; flex-direction: column; align-items: center; gap: 18px;
   padding: 20px; overflow-y: auto;
 }
-.ov-stage { display: flex; flex-direction: column; align-items: center; gap: 14px; min-height: 300px; justify-content: center; width: 100%; }
-.ov-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+/* 画面に収まるときは上下中央、収まらないときは上から並べてスクロールできるように、
+   中身を縮めず（flex-shrink: 0）、中央寄せは上下の auto 余白で行う */
+.ov-stage { display: flex; flex-direction: column; align-items: center; gap: 14px; min-height: 300px; justify-content: center; width: 100%; flex-shrink: 0; margin-top: auto; }
+.ov-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; flex-shrink: 0; margin-bottom: auto; }
 .ov-actions .btn:not(.primary) { background: transparent; color: var(--white); border-color: rgba(255, 255, 255, .35); }
 .earned { margin: 0; font-size: 14px; opacity: .85; text-align: center; }
 .card-actions { display: flex; gap: 10px; align-items: center; }
@@ -302,6 +304,9 @@ select { font: inherit; font-size: 14px; padding: 7px 10px; border-radius: 8px; 
   opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; max-width: calc(100% - 32px); text-align: center;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* ガチャの結果画面ではボタンが下にあるので、お知らせは上に出す */
+body.locked .toast { bottom: auto; top: 16px; transform: translate(-50%, -20px); }
+body.locked .toast.show { transform: translate(-50%, 0); }
 
 /* ---------- スマホ ---------- */
 @media (max-width: 700px) {
