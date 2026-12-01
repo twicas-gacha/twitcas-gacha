@@ -68,3 +68,11 @@ TWITCAS_CLIENT_ID=xxx TWITCAS_CLIENT_SECRET=yyy node scripts/collect.mjs
 
 ## 注意
 ファンメイドの非公式サイト。ツイキャス（モイ株式会社）とは関係ない。
+
+## 引いたカードの画像付きで共有する（share フォルダ）
+`share/` は Vercel に置く小さなサービスで、Xなどで共有したときに「引いたカード」の画像を出す。
+
+- `/c/<配信者ID>?r=<レア度>` … 共有用ページ。読み取りロボットにはカード画像を指定したページを返し、人はガチャ本体へ移動する
+- `/i/<配信者ID>.png?r=<レア度>` … カード画像（1200×630）。収録データ（GitHub Pages の `data/streamers.json`）から名前・アイコン・サポーター数を読んで作る
+- Vercel で、このリポジトリを読み込み、Root Directory を `share` にして公開する。`share/` を変更したときだけ作り直す
+- 公開したURLを `site/config.js` の `shareBase` に入れると、ガチャの「Xでシェア」がこのURLを使うようになる

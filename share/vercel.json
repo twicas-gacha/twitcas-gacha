@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/c/:id", "destination": "/api/card?id=:id" },
+    { "source": "/i/:file", "destination": "/api/image?file=:file" }
+  ],
+  "redirects": [
+    { "source": "/", "destination": "https://twicas-gacha.github.io/twitcas-gacha/", "permanent": false }
+  ],
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- ."
+}

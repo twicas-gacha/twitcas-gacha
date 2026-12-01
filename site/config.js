@@ -7,6 +7,9 @@ window.GACHA_CONFIG = {
   repo: "",
   // 収集データが空のとき、架空の配信者でデモ表示するか
   demoWhenEmpty: true,
+  // 引いたカードの画像付きで共有するためのサービス（share フォルダを Vercel に置いたURL）。
+  // 空なら、共通の画像（ogp.jpg）で共有する
+  shareBase: "",
   // 表示するサポーター数の下限（収集側の MIN_SUPPORTERS が優先される）
   minSupporters: 50,
   // 「サイト制作者」の欄に出す内容。アイコンは収録データにツイキャスIDの人がいればそのアイコンを使い、

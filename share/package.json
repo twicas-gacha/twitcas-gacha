@@ -1,0 +1,10 @@
+{
+  "name": "twicas-gacha-share",
+  "private": true,
+  "type": "module",
+  "description": "ツイキャス配信者ガチャの共有用ページとカード画像（Vercel）",
+  "engines": { "node": "22.x" },
+  "dependencies": {
+    "@vercel/og": "0.6.8"
+  }
+}

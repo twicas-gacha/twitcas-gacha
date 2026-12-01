@@ -258,7 +258,11 @@
     // X は同じURLの「画像なし」の情報をしばらく覚えているため、共有用には印を付けた別のURLを使う。
     // 共有用の画像（ogp.jpg）を作り直したときは、この数字を上げると新しい画像で表示される
     const SHARE_VERSION = 1;
-    const pageUrl = `${location.origin}${location.pathname}?share=${SHARE_VERSION}`;
+    // 共有用サービス（Vercel）があれば、引いたカードの画像が出る共有用ページを使う
+    const shareBase = (CFG.shareBase || "").replace(/\/+$/, "");
+    const pageUrl = shareBase && !s.demo
+      ? `${shareBase}/c/${encodeURIComponent(s.id)}?r=${R[s.ri].k}`
+      : `${location.origin}${location.pathname}?share=${SHARE_VERSION}`;
     const shareUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(pageUrl)}`;
     return h("div", { class: "card-actions" },
       s.demo
