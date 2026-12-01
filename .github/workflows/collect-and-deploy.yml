@@ -19,8 +19,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # サイトの変更（push）で起動したときも収集して次の収集を起動する。
+  # 待機中の収集は新しい実行に置き換えられるので、push の実行が収集しないと連続収集が途切れてしまうため
   collect:
-    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
