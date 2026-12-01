@@ -9,4 +9,13 @@ window.GACHA_CONFIG = {
   demoWhenEmpty: true,
   // 表示するサポーター数の下限（収集側の MIN_SUPPORTERS が優先される）
   minSupporters: 50,
+  // 「サイト制作者」の欄に出す内容。アイコンは収録データにツイキャスIDの人がいればそのアイコンを使い、
+  // いなければ icon の画像を使う
+  maker: {
+    name: "さく",
+    description: "ツイキャス配信者",
+    twitcastingId: "saku_0_05",
+    x: "https://x.com/saku_0_05",
+    icon: "https://imagegw02.twitcasting.tv/image3s/img-twitcasting.s3-us-west-1.amazonaws.com/ee/0c/6ab7200120279_64.jpg",
+  },
 };

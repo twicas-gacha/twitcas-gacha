@@ -576,16 +576,44 @@
     });
   }
 
+  // ---------- サイト制作者 ----------
+  function renderMaker() {
+    const m = CFG.maker;
+    const box = $("#maker");
+    if (!m) return;
+    // 収録データに本人がいれば、そのアイコン（最新）を使う
+    const me = ALL.find((s) => s.sid && m.twitcastingId && s.sid.toLowerCase() === m.twitcastingId.toLowerCase());
+    const icon = img({ id: "maker", n: m.name, img: me?.img || m.icon }, "maker-icon");
+    icon.alt = m.name;
+    icon.loading = "eager";
+    const links = [];
+    if (m.x) links.push(h("a", { class: "btn maker-link", href: m.x, target: "_blank", rel: "noopener" }, h("span", { class: "maker-mark", "aria-hidden": "true" }, "𝕏"), "X（旧Twitter）"));
+    if (m.twitcastingId) {
+      links.push(h("a", { class: "btn maker-link", href: `https://twitcasting.tv/${encodeURIComponent(m.twitcastingId)}`, target: "_blank", rel: "noopener" },
+        h("span", { class: "maker-mark live", "aria-hidden": "true" }, "●"), "ツイキャス"));
+    }
+    box.replaceChildren(
+      h("div", { class: "maker-card" },
+        h("div", { class: "maker-icon-wrap" }, icon),
+        h("p", { class: "maker-name" }, m.name),
+        m.description ? h("p", { class: "maker-desc" }, m.description) : null,
+        m.twitcastingId ? h("p", { class: "maker-id" }, "@" + m.twitcastingId) : null,
+        h("div", { class: "maker-links" }, links)
+      )
+    );
+  }
+
   // ---------- 画面切り替え ----------
   function route() {
     const tab = (location.hash || "#gacha").slice(1);
-    const views = ["gacha", "zukan", "achv", "about"];
+    const views = ["gacha", "zukan", "achv", "about", "maker"];
     const cur = views.includes(tab) ? tab : "gacha";
     for (const v of views) $("#view-" + v).hidden = v !== cur;
     document.querySelectorAll(".tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === cur));
     if (cur === "gacha") renderGacha();
     if (cur === "zukan") renderZukan();
     if (cur === "achv") renderAchv();
+    if (cur === "maker") renderMaker();
     window.scrollTo(0, 0);
   }
 
