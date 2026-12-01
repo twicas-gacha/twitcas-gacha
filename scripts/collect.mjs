@@ -3,16 +3,16 @@
 //
 // 収録する条件（すべて満たす人だけ）
 //   - サポーター数が MIN_SUPPORTERS（既定50）人以上
-//   - 直近 ACTIVE_MONTHS（既定3）か月以内に配信している
+//   - 直近 ACTIVE_MONTHS（既定1）か月以内に1回以上配信している
 //
-// 「直近3か月以内に配信したか」の判定:
-//   ツイキャスの配信（ムービー）IDは時間とともに増えていく。そこで、ちょうど3か月前の配信IDを
+// 「直近1か月以内に配信したか」の判定:
+//   ツイキャスの配信（ムービー）IDは時間とともに増えていく。そこで、ちょうど1か月前の配信IDを
 //   二分探索で1日1回だけ求めておき（基準ID）、各配信者の「最後の配信ID」がそれ以上かどうかで判定する。
 //   これで1人ごとに配信日を問い合わせる必要がない。
 //
 // 1回の実行でやること
 //   1. 配信中カテゴリ一覧と、おすすめの配信中ライブを取得
-//   2. 3か月前の基準IDを求める（その日まだ求めていなければ）
+//   2. 1か月前の基準IDを求める（その日まだ求めていなければ）
 //   3. まだ最後の配信IDを確認していない収録済みの人がいれば、新しい候補探しを休んで確認を優先する
 //      いなければ、新着・カテゴリ別の配信中ライブと「サポートしている人」の一覧から候補を探す
 //   4. 最後の配信が基準より古くなった人を外す
@@ -32,13 +32,13 @@ const DATA_FILE = path.join(ROOT, "site/data/streamers.json");
 const EXCLUDE_FILE = path.join(ROOT, "site/data/excluded.json");
 const PENDING_FILE = path.join(ROOT, "data/pending.json"); // まだ調べていない候補のID
 const CHECKED_FILE = path.join(ROOT, "data/checked.json"); // 条件外だった人（IDのハッシュと確認日）
-const META_FILE = path.join(ROOT, "data/meta.json"); // 3か月前の基準IDなど
+const META_FILE = path.join(ROOT, "data/meta.json"); // 1か月前の基準IDなど
 
 const API_BASE = process.env.TWITCAS_API_BASE || "https://apiv2.twitcasting.tv";
 const CLIENT_ID = process.env.TWITCAS_CLIENT_ID;
 const CLIENT_SECRET = process.env.TWITCAS_CLIENT_SECRET;
 const MIN_SUPPORTERS = Number(process.env.MIN_SUPPORTERS || 50); // 収録するサポーター数の下限
-const ACTIVE_MONTHS = Number(process.env.ACTIVE_MONTHS || 3); // 直近何か月以内に配信した人を収録するか
+const ACTIVE_MONTHS = Number(process.env.ACTIVE_MONTHS || 1); // 直近何か月以内に配信した人を収録するか
 const MAX_REQUESTS = Number(process.env.MAX_REQUESTS || 500); // 1回の実行で使うリクエスト上限
 const MAX_CATEGORY_SEARCHES = Number(process.env.MAX_CATEGORY_SEARCHES || 60); // カテゴリ検索の上限
 const MAX_SUPPORTING_REQUESTS = Number(process.env.MAX_SUPPORTING_REQUESTS || 60); // サポート一覧取得の上限
@@ -186,7 +186,7 @@ async function main() {
     return t && Date.parse(t) > recheckBefore;
   };
 
-  // 3か月前の時刻
+  // 1か月前の時刻
   const cutoff = new Date();
   cutoff.setMonth(cutoff.getMonth() - ACTIVE_MONTHS);
   const cutoffSec = Math.floor(cutoff.getTime() / 1000);
@@ -242,7 +242,7 @@ async function main() {
     }
     ingest((await api("/search/lives", { type: "recommend", lang: "ja", limit: 100 }))?.movies);
 
-    // 2. 3か月前の基準ID（1日1回）
+    // 2. 1か月前の基準ID（1日1回）
     if (sinceId == null && newestMovie) {
       const lo = Number(meta.sinceId) || 1;
       const found = await findSinceId(Math.min(lo, newestMovie.id), newestMovie.id, cutoffSec);
@@ -281,7 +281,7 @@ async function main() {
           const res = await api(`/users/${encodeURIComponent(s.id)}/supporting`, { offset: page * 20, limit: 20 }, { interval: SUPPORTING_INTERVAL_MS });
           const list = res?.supporting || [];
           for (const u of list) {
-            // 一度も配信していない人や、最後の配信が3か月より前の人は候補にしない
+            // 一度も配信していない人や、最後の配信が1か月より前の人は候補にしない
             if (u?.last_movie_id && isRecent(u.last_movie_id) && addCandidate(u.id, "")) foundCrawl++;
           }
           if (list.length < 20) break;
@@ -343,7 +343,7 @@ async function main() {
         byId.set(rec.id, rec);
         added++;
       } else {
-        if (!ok) { // 退会・サポーター減少・3か月以上配信なしなどで条件を満たさなくなった
+        if (!ok) { // 退会・サポーター減少・1か月以上配信なしなどで条件を満たさなくなった
           byId.delete(id);
           if (user) reject(id);
           removed++;
