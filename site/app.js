@@ -255,7 +255,11 @@
       checkAchv();
     });
     const shareText = `ツイキャス配信者ガチャで【${R[s.ri].k}】${s.n}さんを引いた！ #配信者ガチャ`;
-    const shareUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(location.origin + location.pathname)}`;
+    // X は同じURLの「画像なし」の情報をしばらく覚えているため、共有用には印を付けた別のURLを使う。
+    // 共有用の画像（ogp.jpg）を作り直したときは、この数字を上げると新しい画像で表示される
+    const SHARE_VERSION = 1;
+    const pageUrl = `${location.origin}${location.pathname}?share=${SHARE_VERSION}`;
+    const shareUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(pageUrl)}`;
     return h("div", { class: "card-actions" },
       s.demo
         ? h("span", { class: "btn ghost disabled", title: "デモの配信者は架空です" }, "配信ページを見る")
