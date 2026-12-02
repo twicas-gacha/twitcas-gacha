@@ -27,7 +27,7 @@
     { k: "N", rate: 0.5, top: 1, pt: 1 },
   ];
   const SR_INDEX = 3;
-  const COST10 = 150;
+  const COST10 = 50;
   const UNLOCK_COST = 100;
   const DUP_BONUS = 3;
   const DAILY_BONUS = 30;
@@ -449,6 +449,7 @@
     const locked = !isUnlocked(pack.id);
     const d1 = $("#draw1");
     const d10 = $("#draw10");
+    $("#draw10-cost").textContent = `${COST10}pt`; // ボタンの表示を設定値にそろえる
     if (locked) {
       d1.textContent = `${UNLOCK_COST}ptで解放する`;
       d10.hidden = true;
