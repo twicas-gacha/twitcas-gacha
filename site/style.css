@@ -276,6 +276,12 @@ main { max-width: 980px; margin: 0 auto; padding: 20px 20px 80px; }
 .z-bar.r-LR .z-fill { background: var(--hi); }
 .z-n { text-align: right; color: var(--ink-soft); }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+/* 検索欄は1行を広く使う。スマホで拡大されないように文字は16px */
+.search {
+  flex: 1 1 100%; min-width: 0; font: inherit; font-size: 16px; padding: 9px 12px 9px 36px; border-radius: 10px;
+  border: 1px solid var(--line); color: var(--ink);
+  background: var(--white) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%235b5885' stroke-width='2'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Cpath d='m11 11 4 4'/%3E%3C/svg%3E") no-repeat 12px center;
+}
 select { font: inherit; font-size: 14px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--white); color: var(--ink); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
 .grid .slot .flipper { transform: none; }

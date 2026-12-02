@@ -506,7 +506,14 @@
     const fc = $("#f-cat").value;
     const sort = $("#f-sort").value;
     const favOnly = $("#f-fav").checked;
-    let list = cards.filter((s) => (fr === "" || s.ri === Number(fr)) && (fc === "" || s.main === fc) && (!favOnly || state.fav[s.id]));
+    // 名前・IDで探す（全角・半角、大文字・小文字、ひらがな・カタカナの違い、先頭の @ は気にしない）
+    const norm = (v) =>
+      String(v || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
+        .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+    const q = norm($("#f-q").value).replace(/^@/, "");
+    let list = cards.filter((s) =>
+      (fr === "" || s.ri === Number(fr)) && (fc === "" || s.main === fc) && (!favOnly || state.fav[s.id]) &&
+      (!q || norm(s.n).includes(q) || norm(s.sid).includes(q)));
     if (sort === "new") list.sort((a, b) => (state.got[b.id] || 0) - (state.got[a.id] || 0));
     else if (sort === "rank") list.sort((a, b) => b.sc - a.sc);
     else list.sort((a, b) => state.owned[b.id] - state.owned[a.id]);
@@ -524,7 +531,11 @@
     );
     $("#zukan-empty").hidden = cards.length > 0;
     $("#zukan-empty").textContent = cards.length ? "" : "まだカードがない。ガチャを引くとここに並ぶ。";
-    if (cards.length && !list.length) grid.append(h("p", { class: "more" }, "この条件のカードはまだない"));
+    if (cards.length && !list.length) {
+      grid.append(h("p", { class: "more" }, q ? `「${$("#f-q").value.trim()}」に当てはまるカードは、まだ持っていない` : "この条件のカードはまだない"));
+    } else if (q) {
+      grid.prepend(h("p", { class: "more" }, `「${$("#f-q").value.trim()}」で ${fmt(list.length)}枚見つかった`));
+    }
   }
   function setupFilters() {
     const fr = $("#f-rarity");
@@ -532,6 +543,12 @@
     const fc = $("#f-cat");
     PACKS.slice(1).forEach((p) => fc.append(h("option", { value: p.id }, p.name)));
     for (const id of ["#f-rarity", "#f-cat", "#f-sort", "#f-fav"]) $(id).addEventListener("change", renderZukan);
+    // 検索は打つたびに絞り込む（打ち終わるのを少し待ってから）
+    let qTimer = 0;
+    $("#f-q").addEventListener("input", () => {
+      clearTimeout(qTimer);
+      qTimer = setTimeout(renderZukan, 150);
+    });
   }
 
   // ---------- 実績 ----------

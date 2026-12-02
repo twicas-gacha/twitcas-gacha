@@ -226,7 +226,21 @@ async function main() {
   const cutoffSec = Math.floor(cutoff.getTime() / 1000);
   // 基準IDは1日1回求めれば足りる。ただし範囲を絞りきれなかったとき（exact でない）は毎回求め直す
   let sinceId = meta.sinceDay === today && meta.months === ACTIVE_MONTHS && meta.exact !== false ? Number(meta.sinceId) : null;
+  // 配信IDは時間どおりに並んでいないことがある（数万IDで2週間進む区間もあった）。
+  // そのため判定は「最後の配信の日時（lt）」で行い、日時が見えない配信（非公開など）のときだけ
+  // 配信IDの基準（厳しめ）で判定する。looseId は「確実に1か月より前」と分かっている配信ID（候補探しの足切り用）
+  let looseId = sinceId != null && meta.looseId ? Number(meta.looseId) : null;
   const isRecent = (lm) => sinceId == null || Number(lm) >= sinceId;
+  const isRecentAt = (lm, lt) => (lt ? lt >= cutoffSec : isRecent(lm));
+  const maybeRecent = (lm) => looseId == null || Number(lm) > looseId;
+
+  // 配信IDだけで判定していた時期（12/1〜）に条件外とした人は、日時で判定し直せるように記録を消す（1回だけ）
+  if (!meta.timeBased) {
+    let cleared = 0;
+    for (const [k, d] of Object.entries(checked)) if (d >= "2026-12-01") { delete checked[k]; cleared++; }
+    meta.timeBased = today;
+    console.log(`配信日時での判定に切り替え: 12/1以降の条件外の記録 ${cleared}件を消した`);
+  }
 
   // categories: { サブカテゴリID: { m: メインカテゴリID, mn: メインカテゴリ名, sn: サブカテゴリ名 } }
   const categories = data.categories || {};
@@ -258,9 +272,15 @@ async function main() {
         liveMovies.push(m);
         if (!newestMovie || m.id > newestMovie.id) newestMovie = m;
       }
-      // いま配信中なので、収録済みの人の最後の配信IDをその場で更新できる
+      // いま配信中なので、収録済みの人の最後の配信IDと日時をその場で更新できる
       const rec = byId.get(broadcaster.id);
-      if (rec && movie?.id) rec.lm = String(movie.id);
+      if (rec && movie?.id) {
+        rec.lm = String(movie.id);
+        if (movie.created) {
+          rec.lt = Number(movie.created);
+          delete rec.lth;
+        }
+      }
       if (addCandidate(broadcaster.id, movie?.category)) foundLive++;
     }
   };
@@ -312,7 +332,9 @@ async function main() {
       }
       if (found) {
         sinceId = found;
+        looseId = br?.before ?? null;
         meta.sinceId = String(found);
+        meta.looseId = looseId == null ? null : String(looseId);
         meta.sinceDay = today;
         meta.months = ACTIVE_MONTHS;
         meta.exact = exact;
@@ -346,8 +368,8 @@ async function main() {
           const res = await api(`/users/${encodeURIComponent(s.id)}/supporting`, { offset: page * 20, limit: 20 }, { interval: SUPPORTING_INTERVAL_MS });
           const list = res?.supporting || [];
           for (const u of list) {
-            // 一度も配信していない人や、最後の配信が1か月より前の人は候補にしない
-            if (u?.last_movie_id && isRecent(u.last_movie_id) && addCandidate(u.id, "")) foundCrawl++;
+            // 一度も配信していない人や、最後の配信が確実に1か月より前の人は候補にしない（細かい判定は日時で行う）
+            if (u?.last_movie_id && maybeRecent(u.last_movie_id) && addCandidate(u.id, "")) foundCrawl++;
           }
           if (list.length < 20) break;
         }
@@ -358,43 +380,68 @@ async function main() {
     if (!(e instanceof BudgetExceeded)) throw e;
   }
 
-  // 4. 最後の配信が基準より古くなった人を外す（問い合わせ不要）
+  // 4. 最後の配信が1か月より前になった人を外す（問い合わせ不要。日時が分かる人は日時で、分からない人は配信IDで）
   let removed = 0;
-  if (sinceId != null) {
-    for (const s of [...byId.values()]) {
-      if (s.lm && !isRecent(s.lm)) {
-        byId.delete(s.id);
-        reject(s.id);
-        removed++;
-      }
+  for (const s of [...byId.values()]) {
+    const stale = s.lt ? s.lt < cutoffSec : sinceId != null && s.lm && !isRecent(s.lm);
+    if (stale) {
+      byId.delete(s.id);
+      reject(s.id);
+      removed++;
     }
   }
 
-  // 5. 候補・未確認の人・情報が古い人を調べる
+  // 最後の配信の日時を調べる（見えない配信なら null）。同じ配信の日時が分かっていれば問い合わせない
+  const lastMovieTime = async (lm, rec) => {
+    if (rec && rec.lm === String(lm) && rec.lt) return rec.lt;
+    if (rec && rec.lm === String(lm) && rec.lth) return null;
+    return movieTime(lm);
+  };
+  const setTime = (rec, t) => {
+    if (t) { rec.lt = t; delete rec.lth; }
+    else { delete rec.lt; rec.lth = 1; } // 日時が見えない配信（配信IDで判定する）
+  };
+
+  // 5. 候補・未確認の人・最後の配信日時が未記録の人・情報が古い人を調べる
   const staleBefore = Date.now() - REFRESH_AFTER_DAYS * DAY;
   const queue = [
-    ...[...pending.keys()].map((id) => ({ id, isNew: true })),
-    ...unverified().map((s) => ({ id: s.id, isNew: false })),
+    ...[...pending.keys()].map((id) => ({ id, kind: "new" })),
+    ...unverified().map((s) => ({ id: s.id, kind: "member" })),
+    // 日時がまだ記録されていない人は、配信の日時だけ調べる（1人1回の問い合わせ）
+    ...[...byId.values()].filter((s) => s.lm && !s.lt && !s.lth).map((s) => ({ id: s.id, kind: "time" })),
     ...[...byId.values()]
       .filter((s) => s.lm && Date.parse(s.upd) < staleBefore)
       .sort((a, b) => a.upd.localeCompare(b.upd))
-      .map((s) => ({ id: s.id, isNew: false })),
+      .map((s) => ({ id: s.id, kind: "member" })),
   ];
   let added = 0;
   let rejected = 0;
   let refreshed = 0;
+  let timed = 0;
   try {
-    for (const { id, isNew } of queue) {
+    for (const { id, kind } of queue) {
+      if (kind === "time") {
+        const rec = byId.get(id);
+        if (!rec || rec.lt || rec.lth) continue;
+        const t = await movieTime(rec.lm);
+        setTime(rec, t);
+        timed++;
+        if (!isRecentAt(rec.lm, rec.lt)) { // 実は1か月より前だった
+          byId.delete(id);
+          reject(id);
+          removed++;
+        }
+        continue;
+      }
       const res = await api(`/users/${encodeURIComponent(id)}`);
       const user = res?.user;
       const sc = res?.supporter_count ?? 0;
-      const ok =
-        user &&
-        !isExcluded(user.id, user.screen_id) &&
-        sc >= MIN_SUPPORTERS &&
-        user.last_movie_id &&
-        isRecent(user.last_movie_id);
-      if (isNew) {
+      const rec = byId.get(id);
+      const basic = user && !isExcluded(user.id, user.screen_id) && sc >= MIN_SUPPORTERS && user.last_movie_id;
+      // サポーター数などの条件を満たす人だけ、最後の配信の日時を調べる
+      const t = basic ? await lastMovieTime(user.last_movie_id, rec) : null;
+      const ok = basic && isRecentAt(user.last_movie_id, t);
+      if (kind === "new") {
         const cat = pending.get(id);
         pending.delete(id);
         if (!ok) {
@@ -402,10 +449,11 @@ async function main() {
           rejected++;
           continue;
         }
-        const rec = { id: user.id, sc, seen: now, upd: now };
-        applyUser(rec, user);
-        if (cat) rec.cat = cat;
-        byId.set(rec.id, rec);
+        const nrec = { id: user.id, sc, seen: now, upd: now };
+        applyUser(nrec, user);
+        setTime(nrec, t);
+        if (cat) nrec.cat = cat;
+        byId.set(nrec.id, nrec);
         added++;
       } else {
         if (!ok) { // 退会・サポーター減少・1か月以上配信なしなどで条件を満たさなくなった
@@ -414,8 +462,8 @@ async function main() {
           removed++;
           continue;
         }
-        const rec = byId.get(id);
         applyUser(rec, user);
+        setTime(rec, t);
         rec.sc = sc;
         rec.upd = now;
         refreshed++;
@@ -437,8 +485,9 @@ async function main() {
   await writeFile(META_FILE, JSON.stringify(meta));
 
   const left = streamers.filter((s) => !s.lm).length;
+  const noTime = streamers.filter((s) => !s.lt && !s.lth).length;
   console.log(
-    `収録 ${streamers.length}人（追加 ${added} / 更新 ${refreshed} / 削除 ${removed} / 配信時期の未確認 ${left}人）` +
+    `収録 ${streamers.length}人（追加 ${added} / 更新 ${refreshed} / 削除 ${removed} / 配信時期の未確認 ${left}人 / 日時の記録 ${timed}人・未記録 ${noTime}人）` +
       ` 候補 配信中から${foundLive}人・サポート一覧から${foundCrawl}人 / 条件外 ${rejected}人 / 未調査 ${pending.size}人` +
       ` リクエスト ${requestCount}回`
   );
