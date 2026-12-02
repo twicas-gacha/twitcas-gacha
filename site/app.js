@@ -585,6 +585,22 @@
     $("#data-updated").textContent = isDemo
       ? "いまはデータ収集前のため、架空の配信者でデモ表示しています。"
       : `収録 ${fmt(ALL.length)}人　データ更新 ${data?.updated ? new Date(data.updated).toLocaleString("ja-JP") : "不明"}`;
+    // レア度の決め方の表（順位の範囲と確率は設定 R から、人数とサポーター数はいまの収録データから）
+    const pct = (v) => `${Math.round(v * 1000) / 10}`.replace(/\.0$/, "");
+    $("#rarity-rows").replaceChildren(
+      ...R.map((r, i) => {
+        const from = i === 0 ? 0 : R[i - 1].top;
+        const range = i === 0 ? `上位${pct(r.top)}％` : i === R.length - 1 ? `残りの${pct(1 - from)}％` : `上位${pct(from)}〜${pct(r.top)}％`;
+        const members = ALL.filter((s) => s.ri === i);
+        const scs = members.map((s) => s.sc);
+        const scText = scs.length ? `${fmt(Math.min(...scs))}〜${fmt(Math.max(...scs))}人` : "-";
+        return h("tr", {},
+          h("td", {}, h("span", { class: `rar-tag r-${r.k}` }, r.k)),
+          h("td", {}, range),
+          h("td", {}, `${pct(r.rate)}％`),
+          h("td", { class: "num" }, `${fmt(members.length)}人`, h("small", { class: "sc-range" }, scText)));
+      })
+    );
     const reset = $("#reset");
     let armed = false;
     reset.addEventListener("click", () => {

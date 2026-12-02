@@ -322,6 +322,29 @@ select { font: inherit; font-size: 14px; padding: 7px 10px; border-radius: 8px; 
 .prose { max-width: 40em; }
 .prose h2 { font-size: 17px; margin: 28px 0 6px; }
 .prose p { margin: 6px 0; }
+.prose ul { margin: 8px 0; padding-left: 1.3em; }
+.prose li { margin: 4px 0; }
+.prose .note { font-size: 13px; color: var(--ink-soft); }
+/* レア度の決め方の表。スマホでは横にスクロールできるようにする */
+.rarity-table-wrap { overflow-x: auto; margin: 12px 0 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--white); }
+.rarity-table { width: 100%; border-collapse: collapse; font-size: 14px; white-space: nowrap; }
+.rarity-table th, .rarity-table td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+.rarity-table tbody tr:last-child td { border-bottom: 0; }
+.rarity-table th { font-size: 12px; color: var(--ink-soft); font-weight: 700; }
+.rarity-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.rarity-table th small { font-weight: 500; }
+.rarity-table .sc-range { display: block; font-size: 12px; color: var(--ink-soft); }
+@media (max-width: 480px) {
+  .rarity-table { font-size: 13px; }
+  .rarity-table th, .rarity-table td { padding: 8px 7px; }
+  .rar-tag { min-width: 38px; }
+}
+.rar-tag { display: inline-block; min-width: 44px; text-align: center; font-family: var(--display); font-size: 13px; color: var(--white); background: var(--r-N); padding: 1px 8px; border-radius: 6px; }
+.rar-tag.r-R { background: var(--r-R); }
+.rar-tag.r-SR { background: var(--r-SR); }
+.rar-tag.r-SSR { background: var(--r-SSR); }
+.rar-tag.r-UR { background: linear-gradient(135deg, #ff3d8b, #9a5cff); }
+.rar-tag.r-LR { background: var(--hi); color: var(--ink); }
 
 /* ---------- トースト ---------- */
 .toast {
