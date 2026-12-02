@@ -57,6 +57,13 @@
     } catch {}
     $("#points").textContent = fmt(state.points);
   }
+  // 別のタブや前に開いた画面が古い記録で上書きしないよう、操作の前に保存済みの最新の記録を読み直す
+  function refresh() {
+    try {
+      if (localStorage.getItem(KEY) != null) state = load();
+    } catch {}
+    $("#points").textContent = fmt(state.points);
+  }
 
   // ---------- アイコン ----------
   function hash(str) {
@@ -248,6 +255,7 @@
   function cardActions(s) {
     const favBtn = h("button", { class: "icon-btn" + (state.fav[s.id] ? " on" : ""), "aria-pressed": String(!!state.fav[s.id]), "aria-label": "お気に入り" }, "♥");
     favBtn.addEventListener("click", () => {
+      refresh();
       if (state.fav[s.id]) delete state.fav[s.id];
       else state.fav[s.id] = 1;
       favBtn.classList.toggle("on", !!state.fav[s.id]);
@@ -335,6 +343,7 @@
   }
 
   async function drawSingle() {
+    refresh();
     const pack = packById(currentPack);
     if (!pack.members.length) return;
     const res = record(drawFrom(pack));
@@ -361,6 +370,7 @@
   }
 
   async function drawTen() {
+    refresh();
     const pack = packById(currentPack);
     if (state.points < COST10) {
       toast(`10連には${COST10}ptが必要（いま${state.points}pt）。1回引くとポイントがたまる`);
@@ -470,6 +480,7 @@
   }
 
   function onDraw1() {
+    refresh();
     const pack = packById(currentPack);
     if (!isUnlocked(pack.id)) {
       if (state.points < UNLOCK_COST) return toast(`解放には${UNLOCK_COST}ptが必要（いま${state.points}pt）`);
@@ -658,6 +669,14 @@
     if (cur === "maker") renderMaker();
     window.scrollTo(0, 0);
   }
+  // スクロール位置を変えずに今のタブだけ描き直す
+  function rerender() {
+    const tab = (location.hash || "#gacha").slice(1);
+    if (tab === "zukan") renderZukan();
+    else if (tab === "achv") renderAchv();
+    else if (tab === "about" || tab === "maker") return;
+    else renderGacha();
+  }
 
   async function init() {
     const data = await loadData();
@@ -677,13 +696,21 @@
     }
     save();
     $("#fx-skip").checked = state.skip;
-    $("#fx-skip").addEventListener("change", (e) => { state.skip = e.target.checked; save(); });
+    $("#fx-skip").addEventListener("change", (e) => { refresh(); state.skip = e.target.checked; save(); });
     $("#draw1").addEventListener("click", onDraw1);
     $("#draw10").addEventListener("click", drawTen);
     $("#pack").addEventListener("click", onDraw1);
     setupFilters();
     renderAbout(data);
     window.addEventListener("hashchange", route);
+    // 別のタブで記録が変わったとき・この画面に戻ってきたときは最新の記録で表示し直す
+    const resync = () => {
+      refresh();
+      if (!document.body.classList.contains("locked")) rerender();
+    };
+    window.addEventListener("storage", (e) => { if (e.key === KEY) resync(); });
+    window.addEventListener("pageshow", (e) => { if (e.persisted) resync(); });
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") resync(); });
     route();
     if (!ALL.length) {
       $("#draw1").disabled = true;
