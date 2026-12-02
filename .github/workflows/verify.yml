@@ -1,0 +1,24 @@
+name: 1か月条件の検証
+
+# 手動でだけ動かす。収録データの「直近1か月以内に配信した人だけ」という条件が守れているか、
+# 実際の配信日時をツイキャスに問い合わせて確かめる（結果は実行のまとめに出る）
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 配信日時で確かめる
+        env:
+          TWITCAS_CLIENT_ID: ${{ secrets.TWITCAS_CLIENT_ID }}
+          TWITCAS_CLIENT_SECRET: ${{ secrets.TWITCAS_CLIENT_SECRET }}
+        run: node scripts/verify.mjs
