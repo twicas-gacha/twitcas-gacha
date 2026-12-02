@@ -28,6 +28,8 @@
   ];
   const SR_INDEX = 3;
   const COST10 = 50;
+  const COST_NEW1 = 100; // 新顔確定（まだ図鑑にない人が必ず出る）1回
+  const COST_NEW10 = 1000; // 新顔確定10連
   const UNLOCK_COST = 100;
   const DUP_BONUS = 3;
   const DAILY_BONUS = 30;
@@ -158,14 +160,20 @@
     }
     return R.length - 1;
   }
-  function drawFrom(pack, minRarity) {
+  // skip: 出さない配信者（新顔確定では図鑑にある人と、同じ10連で出た人）
+  function drawFrom(pack, minRarity, skip) {
     let ri = rollRarity();
     if (minRarity != null && ri > minRarity) ri = minRarity;
     for (let d = 0; d < R.length; d++) {
-      for (const j of [ri + d, ri - d]) if (j >= 0 && j < R.length && pack.tiers[j].length) return pick(pack.tiers[j]);
+      for (const j of [ri + d, ri - d]) {
+        if (j < 0 || j >= R.length) continue;
+        const tier = skip ? pack.tiers[j].filter((s) => !skip(s)) : pack.tiers[j];
+        if (tier.length) return pick(tier);
+      }
     }
     return null;
   }
+  const newLeft = (pack) => pack.members.reduce((n, s) => n + (state.owned[s.id] ? 0 : 1), 0);
   function record(s) {
     const isNew = !state.owned[s.id];
     state.owned[s.id] = (state.owned[s.id] || 0) + 1;
@@ -342,11 +350,16 @@
     p.remove();
   }
 
-  async function drawSingle() {
+  async function drawSingle(fresh = false) {
     refresh();
     const pack = packById(currentPack);
     if (!pack.members.length) return;
-    const res = record(drawFrom(pack));
+    if (fresh) {
+      if (state.points < COST_NEW1) return toast(`新顔確定には${COST_NEW1}ptが必要（いま${state.points}pt）`);
+      if (!newLeft(pack)) return toast(`${pack.name}パックの配信者はもう全員図鑑にいる`);
+      state.points -= COST_NEW1;
+    }
+    const res = record(drawFrom(pack, null, fresh ? (s) => state.owned[s.id] : null));
     save();
     openOverlay();
     if (!state.skip) await playOpening(pack, res.s.ri);
@@ -362,27 +375,35 @@
     ovStage.append(h("p", { class: "earned" }, `+${res.pt}pt` + (res.isNew ? "　図鑑に追加" : `　${state.owned[res.s.id]}回目`)));
     ovStage.append(cardActions(res.s));
     ovActions.append(
-      h("button", { class: "btn primary", onclick: () => drawSingle() }, "もう1回"),
+      h("button", { class: "btn primary", onclick: () => drawSingle(fresh) }, fresh ? `もう1回新顔確定（${COST_NEW1}pt）` : "もう1回"),
       h("button", { class: "btn", onclick: closeOverlay }, "閉じる")
     );
     ovActions.firstChild.focus({ preventScroll: true });
     checkAchv();
   }
 
-  async function drawTen() {
+  async function drawTen(fresh = false) {
     refresh();
     const pack = packById(currentPack);
-    if (state.points < COST10) {
-      toast(`10連には${COST10}ptが必要（いま${state.points}pt）。1回引くとポイントがたまる`);
+    const cost = fresh ? COST_NEW10 : COST10;
+    if (state.points < cost) {
+      toast(`${fresh ? "新顔確定10連" : "10連"}には${cost}ptが必要（いま${state.points}pt）。1回引くとポイントがたまる`);
       return;
     }
-    state.points -= COST10;
+    if (fresh && newLeft(pack) < 10) return toast(`${pack.name}パックで図鑑にいない配信者が10人未満なので、新顔確定10連は引けない`);
+    state.points -= cost;
     state.tens++;
     const results = [];
+    // 新顔確定: この10連で出す前の図鑑を基準に、図鑑にいる人と同じ10連で出た人を外す
+    const before = new Set(Object.keys(state.owned));
+    const picked = new Set();
+    const skip = fresh ? (s) => before.has(s.id) || picked.has(s.id) : null;
     for (let i = 0; i < 10; i++) {
       // 10連は最後の1枚でSR以上を保証する
       const needSR = i === 9 && results.every((r) => r.s.ri > SR_INDEX);
-      results.push(record(drawFrom(pack, needSR ? SR_INDEX : null)));
+      const s = drawFrom(pack, needSR ? SR_INDEX : null, skip);
+      picked.add(s.id);
+      results.push(record(s));
     }
     save();
     openOverlay();
@@ -416,7 +437,7 @@
     slots.forEach((s) => s.classList.add("go"));
     ovStage.append(h("p", { class: "earned" }, `+${total}pt　新しく図鑑に入った配信者 ${newCount}人　カードを押すと詳しく見られる`));
     ovActions.append(
-      h("button", { class: "btn primary", onclick: () => drawTen() }, `もう10連（${COST10}pt）`),
+      h("button", { class: "btn primary", onclick: () => drawTen(fresh) }, fresh ? `もう新顔確定10連（${fmt(COST_NEW10)}pt）` : `もう10連（${COST10}pt）`),
       h("button", { class: "btn", onclick: closeOverlay }, "閉じる")
     );
     ovActions.lastChild.focus({ preventScroll: true });
@@ -460,6 +481,14 @@
     const d1 = $("#draw1");
     const d10 = $("#draw10");
     $("#draw10-cost").textContent = `${COST10}pt`; // ボタンの表示を設定値にそろえる
+    const n1 = $("#draw-new1");
+    const n10 = $("#draw-new10");
+    const left = newLeft(pack);
+    $("#new1-cost").textContent = `${COST_NEW1}pt`;
+    $("#new10-cost").textContent = `${fmt(COST_NEW10)}pt`;
+    $("#fresh").hidden = locked;
+    n1.disabled = state.points < COST_NEW1 || left < 1;
+    n10.disabled = state.points < COST_NEW10 || left < 10;
     if (locked) {
       d1.textContent = `${UNLOCK_COST}ptで解放する`;
       d10.hidden = true;
@@ -698,7 +727,9 @@
     $("#fx-skip").checked = state.skip;
     $("#fx-skip").addEventListener("change", (e) => { refresh(); state.skip = e.target.checked; save(); });
     $("#draw1").addEventListener("click", onDraw1);
-    $("#draw10").addEventListener("click", drawTen);
+    $("#draw10").addEventListener("click", () => drawTen());
+    $("#draw-new1").addEventListener("click", () => drawSingle(true));
+    $("#draw-new10").addEventListener("click", () => drawTen(true));
     $("#pack").addEventListener("click", onDraw1);
     setupFilters();
     renderAbout(data);
