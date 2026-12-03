@@ -38,6 +38,7 @@
   </nav>
 </header>
 
+<button id="save-warn" class="save-warn" type="button" hidden>記録をこのブラウザに保存できていない。タップして、バックアップを取ってほしい</button>
 <div id="demo-banner" class="demo-banner" hidden>いまはデモ表示です。出てくる配信者は架空のもので、実在の人物ではありません。</div>
 
 <main>
@@ -99,6 +100,18 @@
   <section id="view-about" class="view prose" hidden>
     <h1 class="h">このサイトについて</h1>
     <p>ツイキャスで配信している人をランダムにカードにして引ける、ファンメイドの非公式サイトです。ツイキャス（モイ株式会社）とは関係ありません。</p>
+    <h2 id="backup-box">記録のバックアップ</h2>
+    <p>引いたカードやポイントは、いま使っているブラウザの中に保存されています。ブラウザのデータを消すと記録も消えるので、消す前や機種変更の前にバックアップを取っておくと安心です。</p>
+    <p id="backup-info" class="backup-info"></p>
+    <div class="backup-btns">
+      <button class="btn" id="backup-save" type="button">ファイルに保存</button>
+      <button class="btn" id="backup-copy" type="button">コピー</button>
+      <label class="btn" for="backup-file">ファイルから復元</label>
+      <input type="file" id="backup-file" accept=".json,application/json" hidden>
+    </div>
+    <textarea id="backup-text" class="backup-text" rows="3" placeholder="コピーしたバックアップの文章をここに貼り付けて「貼り付けた内容で復元」を押す" aria-label="バックアップの文章"></textarea>
+    <div class="backup-btns"><button class="btn" id="backup-restore" type="button">貼り付けた内容で復元</button></div>
+    <p id="backup-msg" class="backup-msg" role="status"></p>
     <h2>どうやって配信者を集めているか</h2>
     <p>ツイキャス公式APIを使い、自動でくり返し次の2つの方法で配信者を探しています。</p>
     <ul>

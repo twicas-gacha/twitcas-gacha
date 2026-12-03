@@ -45,7 +45,7 @@
   // ---------- 保存 ----------
   // cards: 引いたカードの控え。配信者が収録から外れても図鑑に残すために使う
   const defaults = () => ({ owned: {}, got: {}, fav: {}, cards: {}, points: 0, draws: 0, tens: 0, unlocked: [], achv: [], daily: "", skip: false });
-  const snapshot = (s) => ({ id: s.id, n: s.n, sid: s.sid, img: s.img, p: s.p, lv: s.lv, sc: s.sc, ri: s.ri, main: s.main, mainName: s.mainName, subName: s.subName, demo: s.demo });
+  const snapshot = (s) => ({ id: s.id, n: s.n, sid: s.sid, img: s.img, lv: s.lv, sc: s.sc, ri: s.ri, main: s.main, mainName: s.mainName, subName: s.subName, demo: s.demo });
   function load() {
     try {
       return Object.assign(defaults(), JSON.parse(localStorage.getItem(KEY) || "{}"));
@@ -53,16 +53,35 @@
       return defaults();
     }
   }
+  // 保存できているか。できていないときは画面に警告を出し、保存済みの古い記録で上書きしない
+  let saveOk = true;
+  function setSaveOk(ok) {
+    if (saveOk && !ok) toast("記録をこのブラウザに保存できなかった。「このサイト」でバックアップを取ってほしい");
+    saveOk = ok;
+    const el = $("#save-warn");
+    if (el) el.hidden = ok;
+  }
   function save() {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(state));
-    } catch {}
+    const tryWrite = (obj) => {
+      try {
+        localStorage.setItem(KEY, JSON.stringify(obj));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let ok = tryWrite(state);
+    // 容量が足りないときは、収録中の人の控え（あとで作り直せる）を省いて保存し直す
+    if (!ok) ok = tryWrite({ ...state, cards: Object.fromEntries(Object.entries(state.cards).filter(([id]) => !BYID.has(id))) });
+    setSaveOk(ok);
     $("#points").textContent = fmt(state.points);
+    return ok;
   }
   // 別のタブや前に開いた画面が古い記録で上書きしないよう、操作の前に保存済みの最新の記録を読み直す
   function refresh() {
     try {
-      if (localStorage.getItem(KEY) != null) state = load();
+      // 保存に失敗している間は、この画面の記録のほうが新しいので読み直さない
+      if (saveOk && localStorage.getItem(KEY) != null) state = load();
     } catch {}
     $("#points").textContent = fmt(state.points);
   }
@@ -707,6 +726,66 @@
     else renderGacha();
   }
 
+  // ---------- バックアップ ----------
+  function backupText() {
+    return JSON.stringify({ app: "tcgacha", v: 1, at: new Date().toISOString(), state });
+  }
+  function parseBackup(text) {
+    const o = JSON.parse(String(text).trim());
+    const st = o && o.app === "tcgacha" ? o.state : null;
+    if (!st || typeof st !== "object" || typeof st.owned !== "object" || st.owned === null) throw new Error("bad");
+    return Object.assign(defaults(), st);
+  }
+  function setupBackup() {
+    const info = $("#backup-info");
+    const msg = $("#backup-msg");
+    const say = (t, bad = false) => { msg.textContent = t; msg.classList.toggle("bad", bad); };
+    const refreshInfo = () => {
+      let bytes = 0;
+      try { bytes = (localStorage.getItem(KEY) || "").length; } catch {}
+      info.textContent = `いまの記録：図鑑${fmt(Object.keys(state.owned).length)}人・${fmt(state.draws)}回引いた・${fmt(state.points)}pt（保存容量 ${(bytes / 1024).toFixed(0)}KB）${saveOk ? "" : "　※保存できていない"}`;
+    };
+    refreshInfo();
+    window.addEventListener("hashchange", () => { if (location.hash === "#about") { refresh(); refreshInfo(); } });
+    $("#backup-save").addEventListener("click", () => {
+      refresh();
+      const blob = new Blob([backupText()], { type: "application/json" });
+      const a = h("a", { href: URL.createObjectURL(blob), download: `gacha-backup-${new Date().toLocaleDateString("sv-SE")}.json` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      say("バックアップのファイルを保存した。ダウンロードフォルダを確認してほしい");
+    });
+    $("#backup-copy").addEventListener("click", async () => {
+      refresh();
+      try {
+        await navigator.clipboard.writeText(backupText());
+        say("バックアップをコピーした。メモ帳アプリなどに貼り付けて残しておく");
+      } catch {
+        $("#backup-text").value = backupText();
+        $("#backup-text").select();
+        say("コピーできなかった。下の欄の文章を全部コピーして保存してほしい", true);
+      }
+    });
+    const restore = (text) => {
+      let next;
+      try { next = parseBackup(text); } catch { return say("バックアップとして読み込めなかった。保存したときの内容をそのまま貼り付けてほしい", true); }
+      if (!confirm(`この記録に置き換える？\n図鑑${Object.keys(next.owned).length}人・${next.draws}回引いた・${next.points}pt\n（いまの記録は上書きされる）`)) return;
+      state = next;
+      for (const id of Object.keys(state.owned)) if (BYID.has(id)) state.cards[id] = snapshot(BYID.get(id));
+      if (!save()) return say("復元した記録を保存できなかった。ブラウザの容量が足りないかもしれない", true);
+      refreshInfo();
+      rerender();
+      say("記録を復元した");
+    };
+    $("#backup-restore").addEventListener("click", () => restore($("#backup-text").value));
+    $("#backup-file").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (f) restore(await f.text());
+      e.target.value = "";
+    });
+  }
+
   async function init() {
     const data = await loadData();
     state = load();
@@ -724,6 +803,8 @@
       }
     }
     save();
+    $("#save-warn").addEventListener("click", () => { location.hash = "#about"; $("#backup-box")?.scrollIntoView(); });
+    setupBackup();
     $("#fx-skip").checked = state.skip;
     $("#fx-skip").addEventListener("change", (e) => { refresh(); state.skip = e.target.checked; save(); });
     $("#draw1").addEventListener("click", onDraw1);
