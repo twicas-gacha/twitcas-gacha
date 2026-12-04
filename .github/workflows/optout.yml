@@ -1,0 +1,51 @@
+name: 掲載停止の申請を反映
+
+# 「掲載停止の申請」の Issue が作られたら、書かれたツイキャスIDを除外リスト（site/data/excluded.json）に追加する。
+# 追加したら、すぐ収集と公開を起動して、図鑑とガチャから外す。
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: write
+  actions: write
+
+# 同時に何件届いても、1件ずつ順番に反映する
+concurrency:
+  group: optout
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    if: startsWith(github.event.issue.title, '掲載停止')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: IDを取り出して除外リストに追加
+        id: apply
+        env:
+          # Issue の本文は外から来る文字列なので、環境変数で渡す（コマンドに直接は埋め込まない）
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: node scripts/optout.mjs
+      - name: 保存して公開する
+        if: steps.apply.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/data/excluded.json
+          git commit -m "掲載停止の申請を反映（#${ISSUE_NUMBER}）"
+          for i in 1 2 3 4 5; do
+            git pull --rebase origin main && git push origin HEAD:main && break
+            sleep $((i * 5))
+          done
+          git log origin/main --oneline -1
+          # 収集と公開を起動して、すぐ図鑑とガチャから外す
+          gh workflow run collect-and-deploy.yml --ref main

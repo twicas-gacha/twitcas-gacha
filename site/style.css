@@ -385,3 +385,6 @@ body.locked .toast.show { transform: translate(-50%, 0); }
 .backup-text { width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; resize: vertical; }
 .backup-msg { font-size: 13px; color: var(--heal, #1a8f5c); min-height: 1.5em; }
 .backup-msg.bad { color: var(--live); }
+
+.c-masked { display: grid; place-items: center; background: repeating-linear-gradient(135deg, var(--line) 0 10px, rgba(255, 255, 255, .5) 10px 20px); color: var(--ink-soft); font-weight: 700; font-size: 14px; }
+.card.mini .c-masked { font-size: 11px; }

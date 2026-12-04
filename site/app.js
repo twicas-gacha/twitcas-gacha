@@ -120,15 +120,36 @@
     return el;
   }
 
+  // ---------- 掲載停止（本人の希望で外した配信者） ----------
+  // すでに引いた人のブラウザにも、名前・アイコン・紹介文などを残さない
+  let EXCL = new Set();
+  const exclKey = (v) => String(v || "").toLowerCase().replace(/^@/, "").replace(/^c:/, "");
+  const isExcluded = (o) => !!o && (EXCL.has(exclKey(o.id)) || (!!o.sid && EXCL.has(exclKey(o.sid))));
+  const maskedCard = (id, ri) => ({ id, ri: ri ?? 5, n: "掲載終了", sid: "", img: "", p: "", sc: 0, lv: 0, main: "", mainName: "", subName: "", retired: true, masked: true });
+  // 保存してある記録から、掲載停止の配信者の名前などを消す（ランクだけ残して、図鑑の枚数と実績は変えない）
+  function purgeExcluded(st) {
+    for (const id of Object.keys(st.cards || {})) {
+      const c = st.cards[id];
+      if (c && !c.masked && (isExcluded(c) || isExcluded({ id }))) st.cards[id] = { id, ri: c.ri, masked: true };
+    }
+    for (const id of Object.keys(st.owned || {})) {
+      if (!st.cards[id] && isExcluded({ id })) st.cards[id] = { id, ri: 5, masked: true };
+    }
+  }
+
   // ---------- データ準備 ----------
   async function loadData() {
+    try {
+      const r = await fetch("data/excluded.json", { cache: "no-cache" });
+      if (r.ok) EXCL = new Set((await r.json()).map(exclKey).filter(Boolean));
+    } catch {}
     let data = null;
     try {
       const res = await fetch("data/streamers.json", { cache: "no-cache" });
       if (res.ok) data = await res.json();
     } catch {}
     const minSup = Number(data?.min ?? CFG.minSupporters ?? 0);
-    let list = (data?.streamers || []).filter((s) => s.upd && s.n && s.sc >= minSup);
+    let list = (data?.streamers || []).filter((s) => s.upd && s.n && s.sc >= minSup && !isExcluded(s));
     if (data?.min != null) document.querySelectorAll(".min-sup").forEach((el) => { el.textContent = data.min; });
     if (data?.months != null) document.querySelectorAll(".active-months").forEach((el) => { el.textContent = data.months; });
     if (!list.length && CFG.demoWhenEmpty !== false && window.makeDemoData) {
@@ -213,7 +234,11 @@
   // 図鑑に出すカード: 収録中のものは最新の情報、外れたものは引いたときの控え
   const ownedCards = () =>
     Object.keys(state.owned)
-      .map((id) => BYID.get(id) ?? (state.cards[id] && { ...state.cards[id], retired: true }))
+      .map((id) => {
+        const c = state.cards[id];
+        if (c?.masked || isExcluded({ id })) return maskedCard(id, c?.ri);
+        return BYID.get(id) ?? (c && { ...c, retired: true });
+      })
       .filter(Boolean);
   const ACHV = [
     { id: "d1", name: "はじめての1枚", desc: "ガチャを1回引く", pt: 10, ok: () => state.draws >= 1 },
@@ -266,6 +291,13 @@
   // ---------- カード ----------
   function card(s, { isNew = false, big = true } = {}) {
     const r = R[s.ri].k;
+    if (s.masked) {
+      return h("article", { class: `card r-${r} masked${big ? "" : " mini"}` },
+        h("div", { class: "c-head" }, h("span", { class: "c-name" }, "掲載終了"), h("span", { class: "c-rar" }, r)),
+        h("div", { class: "c-img c-masked" }, h("span", {}, "掲載終了")),
+        big ? h("p", { class: "c-bio" }, "この配信者は、本人の希望でガチャへの掲載を終了した。") : null
+      );
+    }
     const genre = s.subName && s.subName !== s.mainName ? `${s.mainName}・${s.subName}` : s.mainName;
     return h("article", { class: `card r-${r}${big ? "" : " mini"}` },
       h("div", { class: "c-head" }, h("span", { class: "c-name" }, s.n), h("span", { class: "c-rar" }, r)),
@@ -470,7 +502,7 @@
       h("div", { class: "detail-inner" },
         card(s, { isNew }),
         h("p", { class: "earned" }, `引いた回数 ${state.owned[s.id] || 0}回`),
-        cardActions(s),
+        s.masked ? null : cardActions(s),
         h("button", { class: "btn", onclick: () => box.remove() }, "閉じる")
       )
     );
@@ -773,6 +805,7 @@
       if (!confirm(`この記録に置き換える？\n図鑑${Object.keys(next.owned).length}人・${next.draws}回引いた・${next.points}pt\n（いまの記録は上書きされる）`)) return;
       state = next;
       for (const id of Object.keys(state.owned)) if (BYID.has(id)) state.cards[id] = snapshot(BYID.get(id));
+      purgeExcluded(state);
       if (!save()) return say("復元した記録を保存できなかった。ブラウザの容量が足りないかもしれない", true);
       refreshInfo();
       rerender();
@@ -791,6 +824,7 @@
     state = load();
     // 前から持っているカードの控えを、いまの収録データで作り直す（外れた人の控えはそのまま残す）
     for (const id of Object.keys(state.owned)) if (BYID.has(id)) state.cards[id] = snapshot(BYID.get(id));
+    purgeExcluded(state);
     if (matchMedia("(prefers-reduced-motion: reduce)").matches && !localStorage.getItem(KEY)) state.skip = true;
     $("#demo-banner").hidden = !isDemo;
     const today = new Date().toLocaleDateString("ja-JP");
